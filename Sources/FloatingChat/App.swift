@@ -48,7 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             badge = dot
         }
         installTestHook()
-        ObservationGlow.shared.start(model: model, panelShown: { [weak self] in guard let p = self?.panel else { return false }; return p.isVisible && !p.tucked && p.alphaValue > 0.01 })
+        ObservationGlow.shared.start(model: model, panel: panel, panelShown: { [weak self] in guard let p = self?.panel else { return false }; return p.isVisible && !p.tucked && p.alphaValue > 0.01 })
         model.onReplyReady = { [weak self] on in self?.badge?.isHidden = !on; self?.panel.setTabBadge(on && self?.panel.tucked == true) }
     }
 
