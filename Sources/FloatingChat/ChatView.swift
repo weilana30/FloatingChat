@@ -10,6 +10,11 @@ struct ChatView: View {
     @State private var pulse = false
     @State private var fieldWidth: CGFloat = 200
     @State private var hoverUsage = false
+    @State private var following = true
+    @State private var scrollPending = false
+    @State private var wheelMonitor: Any?
+    @State private var distanceFromBottom: CGFloat = 0
+    private var showJump: Bool { !following && distanceFromBottom > 40 }
 
     /// Height of the input text (1...8 lines), measured with the same font and the field's width.
     private var totalInputHeight: CGFloat { fieldHeight + 42 + (dictation.notice != nil ? 28 : 0) }
@@ -344,6 +349,23 @@ struct ChatView: View {
 
     // MARK: Transcript
 
+    private func scrollToEnd(_ proxy: ScrollViewProxy, animated: Bool) {
+        if animated && !reduceMotion { withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo("end", anchor: .bottom) } }
+        else { proxy.scrollTo("end", anchor: .bottom) }
+    }
+
+    /// Coalesces follow-scrolls to ~15/s.
+    private func followScroll(_ proxy: ScrollViewProxy, jump: CGFloat) {
+        guard following, !scrollPending else { return }
+        scrollPending = true
+        scrollToEnd(proxy, animated: jump < 80)
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 66_000_000)
+            scrollPending = false
+            if following { scrollToEnd(proxy, animated: false) }
+        }
+    }
+
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -356,15 +378,109 @@ struct ChatView: View {
                 }
                 .padding(.horizontal, 10).padding(.vertical, 10)
                 .animation(spring, value: model.messages.count)
+                .background(ScrollObserver(
+                    onGrow: { grew in DispatchQueue.main.async { if following { followScroll(proxy, jump: grew) } } },
+                    onDistance: { d in DispatchQueue.main.async { distanceFromBottom = d } }))
             }
             .overlay { if model.messages.isEmpty { Text("Ask anything").font(.system(size: 13)).foregroundStyle(.tertiary) } }
-            .onChange(of: model.messages.last?.text) { proxy.scrollTo("end", anchor: .bottom) }
-            .onChange(of: model.messages.count) { proxy.scrollTo("end", anchor: .bottom) }
+            .overlay(alignment: .bottom) {
+                Button {
+                    following = true
+                    scrollToEnd(proxy, animated: true)
+                } label: {
+                    Image(systemName: "arrow.down").font(.system(size: 11, weight: .semibold))
+                        .frame(width: 28, height: 28)
+                        .background(.regularMaterial, in: Circle())
+                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
+                }
+                .buttonStyle(.plain)
+                .help("Jump to latest")
+                .padding(.bottom, 10)
+                .opacity(showJump ? 1 : 0)
+                .allowsHitTesting(showJump)
+                .animation(.easeOut(duration: 0.18), value: showJump)
+            }
+            .onChange(of: model.messages.last?.text) { followScroll(proxy, jump: 0) }
+            .onChange(of: model.messages.count) { followScroll(proxy, jump: 0) }
+            .onChange(of: model.isSending) {
+                if model.isSending { following = true; scrollToEnd(proxy, animated: true) }
+            }
+            .onChange(of: model.currentChatID) {
+                following = true
+                DispatchQueue.main.async { scrollToEnd(proxy, animated: false) }
+            }
+            .onChange(of: model.isExpanded) {
+                following = true
+                DispatchQueue.main.async { scrollToEnd(proxy, animated: false) }
+            }
+            .onAppear {
+                DispatchQueue.main.async { scrollToEnd(proxy, animated: false) }
+                guard wheelMonitor == nil else { return }
+                // Only real user scrolling (wheel/trackpad) can change follow state; content growth never does.
+                wheelMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { e in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        if distanceFromBottom > 40 { following = false } else if distanceFromBottom < 6 { following = true }
+                    }
+                    return e
+                }
+            }
+            .onDisappear { if let m = wheelMonitor { NSEvent.removeMonitor(m); wheelMonitor = nil } }
         }
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.03)))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5).allowsHitTesting(false))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .padding(.horizontal, 6).padding(.top, 6)
+    }
+}
+
+
+/// Observes the enclosing NSScrollView: reports distance from the bottom on every scroll/resize and growth of the document.
+private struct ScrollObserver: NSViewRepresentable {
+    var onGrow: (CGFloat) -> Void
+    var onDistance: (CGFloat) -> Void
+
+    func makeNSView(context: Context) -> NSView { let v = NSView(); context.coordinator.attach(v); return v }
+    func updateNSView(_ v: NSView, context: Context) { context.coordinator.parent = self; context.coordinator.attach(v) }
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    @MainActor final class Coordinator {
+        var parent: ScrollObserver
+        weak var scroll: NSScrollView?
+        var lastDocH: CGFloat = 0
+        var tokens: [NSObjectProtocol] = []
+        init(_ p: ScrollObserver) { parent = p }
+        deinit { tokens.forEach(NotificationCenter.default.removeObserver) }
+
+        func attach(_ v: NSView) {
+            guard scroll == nil else { return }
+            DispatchQueue.main.async { [weak self, weak v] in
+                guard let self, self.scroll == nil, let sv = v?.enclosingScrollView, let doc = sv.documentView else { return }
+                self.scroll = sv
+                sv.contentView.postsBoundsChangedNotifications = true
+                doc.postsFrameChangedNotifications = true
+                self.lastDocH = doc.frame.height
+                let nc = NotificationCenter.default
+                self.tokens.append(nc.addObserver(forName: NSView.boundsDidChangeNotification, object: sv.contentView, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.report() }
+                })
+                self.tokens.append(nc.addObserver(forName: NSView.frameDidChangeNotification, object: doc, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, let d = self.scroll?.documentView else { return }
+                        let grew = d.frame.height - self.lastDocH
+                        self.lastDocH = d.frame.height
+                        if grew > 0 { self.parent.onGrow(grew) }
+                        self.report()
+                    }
+                })
+                self.report()
+            }
+        }
+        func report() {
+            guard let sv = scroll, let doc = sv.documentView else { return }
+            let d = doc.frame.height - sv.contentView.bounds.maxY
+            parent.onDistance(doc.isFlipped ? d : sv.contentView.bounds.minY)
+        }
     }
 }
 
