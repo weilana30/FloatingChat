@@ -115,25 +115,25 @@ struct MessageWebView: NSViewRepresentable {
     <style>
     :root{color-scheme:light dark}
     html,body{margin:0;padding:0;background:transparent;overflow:hidden}
-    body{font:13px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;color:CanvasText;-webkit-font-smoothing:antialiased;word-wrap:break-word}
+    body{font:500 14.5px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;color:CanvasText;-webkit-font-smoothing:antialiased;word-wrap:break-word}
     #c{display:flow-root}
     #c.plain{white-space:pre-wrap}
     #c>:first-child{margin-top:0!important}#c>:last-child{margin-bottom:0!important}
     p{margin:0 0 8px}
-    h1,h2,h3,h4{margin:12px 0 6px;line-height:1.25;font-weight:600}
-    h1{font-size:17px}h2{font-size:15px}h3{font-size:14px}h4{font-size:13px}
+    h1,h2,h3,h4{margin:12px 0 6px;line-height:1.25;font-weight:700}
+    h1{font-size:19px}h2{font-size:17px}h3{font-size:15.5px}h4{font-size:14.5px}
     ul,ol{margin:0 0 8px;padding-left:22px}li{margin:2px 0}li>p{margin:0 0 4px}
     a{color:LinkText;text-decoration:none}a:hover{text-decoration:underline}
     blockquote{margin:0 0 8px;padding:0 0 0 10px;border-left:3px solid rgba(128,128,128,.4);opacity:.85}
     hr{border:0;border-top:1px solid rgba(128,128,128,.3);margin:10px 0}
-    code{font:12px ui-monospace,Menlo,monospace;background:rgba(128,128,128,.16);border-radius:4px;padding:1px 4px}
+    code{font:500 13px ui-monospace,Menlo,monospace;background:rgba(128,128,128,.16);border-radius:4px;padding:1px 4px}
     pre{position:relative;margin:0 0 8px;padding:8px 10px;background:rgba(128,128,128,.16);border-radius:8px;white-space:pre-wrap;word-break:break-word}
-    pre code{background:none;padding:0;font-size:12px}
+    pre code{background:none;padding:0;font-size:13px}
     .copy{position:absolute;top:4px;right:4px;opacity:0;transition:opacity .15s;border:0;border-radius:5px;padding:2px 7px;font:11px -apple-system,sans-serif;color:CanvasText;background:rgba(128,128,128,.3);cursor:pointer}
     pre:hover .copy{opacity:1}
-    table{border-collapse:collapse;margin:0 0 8px;font-size:12.5px}
+    table{border-collapse:collapse;margin:0 0 8px;font-size:13.5px}
     th,td{border:1px solid rgba(128,128,128,.3);padding:4px 9px;text-align:left}
-    th{background:rgba(128,128,128,.14);font-weight:600}
+    th{background:rgba(128,128,128,.14);font-weight:700}
     .katex{font-size:1.05em}
     .katex-display{margin:8px 0;overflow-x:auto;overflow-y:hidden}
     </style>

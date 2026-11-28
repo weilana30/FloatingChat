@@ -384,7 +384,7 @@ private struct MessageRow: View {
             HStack {
                 Spacer(minLength: 48)
                 VStack(alignment: .trailing, spacing: 6) {
-                    Text(message.text).font(.system(size: 13)).foregroundStyle(.white).textSelection(.enabled)
+                    Text(message.text).font(.system(size: 14.5)).foregroundStyle(.white).textSelection(.enabled)
                         .padding(.horizontal, 13).padding(.vertical, 8)
                         .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.accentColor))
                 }
@@ -444,7 +444,7 @@ private struct AssistantRow: View {
             .padding(.horizontal, 11).padding(.vertical, 9)
             .animation(.easeOut(duration: 0.25), value: message.text.isEmpty)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(nsColor: .controlBackgroundColor).opacity(0.78)))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
             .overlay(alignment: .bottomTrailing) {
                 if showActions {
