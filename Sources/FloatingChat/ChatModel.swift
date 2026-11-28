@@ -110,7 +110,8 @@ final class ChatModel {
     init() {
         let d = UserDefaults.standard
         provider = Provider(rawValue: d.string(forKey: "provider") ?? "") ?? .claude
-        isExpanded = d.bool(forKey: "panel.expanded")
+        isExpanded = true  // always launch in full mode (min size; panel resets its size)
+        d.removeObject(forKey: "panel.expanded")
         captureEnabled = d.object(forKey: "capture.enabled") as? Bool ?? true
         if let data = d.data(forKey: "capture.target"), let t = try? JSONDecoder().decode(CaptureTarget.self, from: data) {
             captureTarget = t

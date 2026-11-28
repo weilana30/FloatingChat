@@ -284,10 +284,13 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
         let d = UserDefaults.standard
         let h = d.double(forKey: "panel.v2.fullHeight")
         let w = d.double(forKey: "panel.v2.width")
-        let width = max(340, w == 0 ? 420 : w)
-        fullHeight = max(280, h == 0 ? 520 : h)
+        _ = (h, w)
+        let width: CGFloat = 340   // always launch at minimum full-mode size
+        fullHeight = 280
         expanded = model.isExpanded
-        detached = d.bool(forKey: "panel.v3.detached")
+        // Always launch anchored under the icon (forget last session's placement).
+        ["panel.v3.detached", "panel.v3.detTopLeft", "panel.v3.edge"].forEach { d.removeObject(forKey: $0) }
+        detached = false
         inset = detached ? 0 : Self.arrowH
         side = Side(rawValue: d.string(forKey: "panel.v3.edge") ?? "")
         let height = (expanded ? fullHeight : Self.barHeight) + inset
@@ -398,8 +401,13 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
             programmatic += 1; setFrame(r, display: false); programmatic -= 1
         }
         container.inset = Self.arrowH
+        // X always reopens in full mode at its minimum size (silent: panel is hidden).
+        fullHeight = 280
+        expanded = true
+        defaults.set(true, forKey: "panel.expanded")
+        model.isExpanded = true
         applyLimits()
-        let (f, ax) = anchoredFrame(contentH: contentHeight, width: frame.width)
+        let (f, ax) = anchoredFrame(contentH: 280, width: 340)
         programmatic += 1; setFrame(f, display: false); programmatic -= 1
         container.arrowX = ax
         container.arrow.alphaValue = 1
