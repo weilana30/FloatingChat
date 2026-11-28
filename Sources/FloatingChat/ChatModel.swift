@@ -448,17 +448,21 @@ final class ChatModel {
     }
 
     func chooseFullScreen() { captureEnabled = true; captureTarget = .display }
-    func chooseNoScreen() { captureEnabled = false }
-
-    func removeRegion() { if isRegionTarget { captureEnabled = false; captureTarget = .display } }
+    /// Turns screen context off and drops any stored region, so no region suffix remains.
+    func chooseNoScreen() { if captureTarget.isRegion { captureTarget = .display }; captureEnabled = false }
 
     var isWindowTarget: Bool { if captureEnabled, case .window = captureTarget { return true }; return false }
     var isRegionTarget: Bool { if captureEnabled, case .region = captureTarget { return true }; return false }
+    /// "Select Region…" menu title, with a "(W × H)" suffix while a region is active.
+    var regionMenuTitle: String {
+        if isRegionTarget, case .region(_, let r) = captureTarget { return "Select Region\u{2026} (\(Int(r.width)) \u{00D7} \(Int(r.height)))" }
+        return "Select Region\u{2026}"
+    }
 
-    /// Opens the region picker; on a selection, targets that region. Cancel leaves everything unchanged.
-    func chooseRegion(editing: Bool = false) {
+    /// Opens the region picker for a fresh draw; on a selection, replaces any old region. Cancel leaves everything unchanged.
+    func chooseRegion() {
         Task { @MainActor in
-            if let t = await RegionPicker.shared.pick(editing: editing ? captureTarget : nil) { captureEnabled = true; captureTarget = t }
+            if let t = await RegionPicker.shared.pick() { captureEnabled = true; captureTarget = t }
         }
     }
 

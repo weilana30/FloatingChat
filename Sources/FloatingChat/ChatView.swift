@@ -260,12 +260,8 @@ struct ChatView: View {
                           systemImage: model.isWindowTarget ? "checkmark" : "macwindow")
                 }
                 Button { model.chooseRegion() } label: {
-                    Label(model.isRegionTarget ? "Select Region\u{2026} (\(model.targetShortName.replacingOccurrences(of: "Region ", with: "")))" : "Select Region\u{2026}",
+                    Label(model.regionMenuTitle,
                           systemImage: model.isRegionTarget ? "checkmark" : "rectangle.dashed")
-                }
-                if model.isRegionTarget {
-                    Button { model.chooseRegion(editing: true) } label: { Label("Edit Region\u{2026}", systemImage: "crop") }
-                    Button { model.removeRegion() } label: { Label("Remove Region", systemImage: "xmark.rectangle") }
                 }
                 Button { model.chooseNoScreen() } label: {
                     Label("No Screen", systemImage: !model.captureEnabled ? "checkmark" : "eye.slash")
