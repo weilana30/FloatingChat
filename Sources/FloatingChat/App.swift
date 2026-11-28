@@ -48,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             badge = dot
         }
         installTestHook()
+        ObservationGlow.shared.start(model: model, panelShown: { [weak self] in guard let p = self?.panel else { return false }; return p.isVisible && !p.tucked && p.alphaValue > 0.01 })
         model.onReplyReady = { [weak self] on in self?.badge?.isHidden = !on; self?.panel.setTabBadge(on && self?.panel.tucked == true) }
     }
 
@@ -92,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             it.image = NSImage(systemSymbolName: sym, accessibilityDescription: title)
             it.state = on ? .on : .off
         }
+        let glowIt = cap.addItem(withTitle: "Show Observation Glow", action: #selector(toggleObservationGlow), keyEquivalent: ""); glowIt.target = self; glowIt.state = ObservationGlowSettings.shared.enabled ? .on : .off
         capItem.submenu = cap
         menu.addItem(capItem)
 
@@ -237,10 +239,11 @@ extension AppDelegate {
                     if let src = CGImageSourceCreateWithURL(r.url as CFURL, nil), let pr = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
                         px = "\(pr[kCGImagePropertyPixelWidth] ?? "?")x\(pr[kCGImagePropertyPixelHeight] ?? "?")"
                     }
-                    if case .region(let d, let rect) = m.captureTarget, !r.fellBackToDisplay { RegionFlash.show(displayID: d, rect: rect) }
+                    ObservationGlow.shared.flash(m.captureTarget, fellBack: r.fellBackToDisplay)
                     tl.info("TEST_CAPTURE path=\(r.url.path, privacy: .public) px=\(px, privacy: .public) fellBack=\(r.fellBackToDisplay) scale=\(Capture.backingScale(of: CGMainDisplayID()))")
                 } catch { tl.error("TEST_ERROR capture \(error.localizedDescription, privacy: .public)") }
             }
+        case "flash": ObservationGlow.shared.flash(m.captureTarget)
         case "show": panel.present()
         case "hide": panel.hide()
         case "close": m.onClose?()

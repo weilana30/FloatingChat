@@ -2,7 +2,7 @@ import AppKit
 import CoreGraphics
 
 // Region picker: dims every screen, lets the user drag out a rectangle (cut out of the dim),
-// and returns a CaptureTarget.region. Also provides RegionFlash, a brief outline shown at send time.
+// and returns a CaptureTarget.region.
 
 private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
@@ -189,41 +189,5 @@ private final class OutlineView: NSView {
         NSColor.white.withAlphaComponent(0.9).setStroke()
         let p = NSBezierPath(rect: r); p.lineWidth = 1; p.stroke()
         NSGraphicsContext.restoreGraphicsState()
-    }
-}
-
-@MainActor
-enum RegionFlash {
-    private static var current: NSPanel?
-
-    /// Briefly outlines `rect` (display points, top-left origin) on its display. Fade only under Reduce Motion.
-    static func show(displayID: CGDirectDisplayID, rect: CGRect) {
-        guard let screen = NSScreen.screens.first(where: { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayID }) else { return }
-        current?.close()
-        let f = screen.frame
-        let frame = NSRect(x: f.minX + rect.minX, y: f.maxY - rect.maxY, width: rect.width, height: rect.height).insetBy(dx: -6, dy: -6)
-        let p = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        p.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        p.backgroundColor = .clear; p.isOpaque = false; p.hasShadow = false
-        p.ignoresMouseEvents = true; p.isReleasedWhenClosed = false
-        p.contentView = OutlineView(frame: NSRect(origin: .zero, size: frame.size))
-        p.alphaValue = reduceMotion ? 0 : 1
-        p.orderFrontRegardless()
-        current = p
-        NSAnimationContext.runAnimationGroup({ ctx in
-            if reduceMotion {
-                ctx.duration = 0.1; p.animator().alphaValue = 0.8
-            } else {
-                ctx.duration = 0.35; p.animator().alphaValue = 0
-            }
-        }, completionHandler: {
-            MainActor.assumeIsolated {
-                if reduceMotion {
-                    NSAnimationContext.runAnimationGroup({ $0.duration = 0.2; p.animator().alphaValue = 0 },
-                                                         completionHandler: { MainActor.assumeIsolated { p.close(); if current === p { current = nil } } })
-                } else { p.close(); if current === p { current = nil } }
-            }
-        })
     }
 }
