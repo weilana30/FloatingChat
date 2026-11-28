@@ -266,6 +266,7 @@ struct ChatView: View {
                 Button { model.chooseNoScreen() } label: {
                     Label("No Screen", systemImage: !model.captureEnabled ? "checkmark" : "eye.slash")
                 }
+                Button { ObservationGlow.shared.toggleEnabled() } label: { Label("Show Observation Glow", systemImage: ObservationGlowSettings.shared.enabled ? "checkmark" : "sparkles") }
             }
             Divider()
             if model.panelDetached { Button("Reattach to Menu Bar") { model.onReattach?() } }

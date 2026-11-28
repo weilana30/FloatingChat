@@ -554,7 +554,7 @@ final class ChatModel {
                     log.info("capture ok: \(r.url.path, privacy: .public) bytes=\(size) fellBack=\(r.fellBackToDisplay)")
                     self.attach(r.url, to: userMsg.id)
                     self.captureFlashTick += 1
-                    if !r.fellBackToDisplay, case .region(let d, let rect) = target { RegionFlash.show(displayID: d, rect: rect) }
+                    ObservationGlow.shared.flash(target, fellBack: r.fellBackToDisplay)
                     if r.fellBackToDisplay {
                         self.insertNotice(target.isRegion ? "Region\u{2019}s display not found \u{2014} captured the screen" : "Window not found \u{2014} captured the screen", before: userMsg.id, after: true)
                     }
