@@ -140,6 +140,7 @@ final class ObservationGlow {
 
     private weak var model: ChatModel?
     private var panelShown: () -> Bool = { false }
+    private weak var chatWindow: NSWindow?
     private let panel = OverlayPanel(showsGlow: true)
     private var flashPanel: OverlayPanel?
     private var timer: Timer?
@@ -150,13 +151,22 @@ final class ObservationGlow {
     private var fadeToken = 0
     private let settings = ObservationGlowSettings.shared
 
-    func start(model: ChatModel, panelShown: @escaping () -> Bool) {
+    func start(model: ChatModel, panel chatPanel: NSWindow, panelShown: @escaping () -> Bool) {
         self.model = model
+        self.chatWindow = chatPanel
         self.panelShown = panelShown
-        schedule(0.3)
+        let nc = NotificationCenter.default
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            nc.addObserver(forName: name, object: chatPanel, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.tick() }
+            }
+        }
+        tick()
     }
 
-    private func schedule(_ i: TimeInterval) {
+    /// Polls only while the glow is visible (to follow the target window / notice hide or tuck).
+    private func schedule(_ i: TimeInterval?) {
+        guard let i else { timer?.invalidate(); timer = nil; interval = 0; return }
         guard i != interval else { return }
         interval = i
         timer?.invalidate()
@@ -206,40 +216,26 @@ final class ObservationGlow {
         }
     }
 
-    private func frontmostHasWindow(intersecting r: CGRect) -> Bool {
-        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != getpid(),
-              let arr = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return false }
-        for d in arr {
-            guard (d[kCGWindowOwnerPID as String] as? Int32) == pid, (d[kCGWindowLayer as String] as? Int) == 0,
-                  let bd = d[kCGWindowBounds as String] as? NSDictionary, let b = CGRect(dictionaryRepresentation: bd),
-                  b.width >= 50, b.height >= 50, b.intersects(r) else { continue }
-            return true
-        }
-        return false
-    }
-
     // MARK: Persistent glow
 
     private func tick() {
-        guard let model, settings.enabled, model.captureEnabled else { hideGlow(); return }
+        guard let model, settings.enabled, model.captureEnabled, panelShown(), chatPanelIsKey() else { hideGlow(); return }
         let target = model.captureTarget
         var a: Area?
+        var poll: TimeInterval = 0.3
         switch target {
         case .window(let id, _, _, _):
-            if let i = Self.windowInfo(id), NSWorkspace.shared.frontmostApplication?.processIdentifier == i.pid, i.pid != getpid() {
-                a = Area(rect: Self.cocoaRect(fromGlobalTopLeft: i.bounds), margin: 16, radius: 10)
-            }
-            schedule(a == nil ? 0.3 : 1.0 / 15)
-        case .display:
-            if panelShown() { a = area(for: target) }
-            schedule(0.3)
-        case .region(let d, let r):
-            if panelShown() || frontmostHasWindow(intersecting: Self.regionGlobal(d, r)) { a = area(for: target) }
-            schedule(0.3)
+            if let i = Self.windowInfo(id) { a = Area(rect: Self.cocoaRect(fromGlobalTopLeft: i.bounds), margin: 16, radius: 10) }
+            poll = 1.0 / 15
+        case .display, .region:
+            a = area(for: target)
         }
         guard let a else { hideGlow(); return }
+        schedule(poll)
         showGlow(a, key: target)
     }
+
+    private func chatPanelIsKey() -> Bool { chatWindow?.isKeyWindow ?? false }
 
     private func showGlow(_ a: Area, key: CaptureTarget) {
         let frame = a.rect.insetBy(dx: -a.margin, dy: -a.margin)
@@ -259,6 +255,7 @@ final class ObservationGlow {
     }
 
     private func hideGlow() {
+        schedule(nil)
         guard showing else { return }
         showing = false; shownKey = nil
         fadeToken += 1
