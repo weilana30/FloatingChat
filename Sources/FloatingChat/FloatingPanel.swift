@@ -51,14 +51,16 @@ private final class PanelContainer: NSView {
 /// glyph peeking in. Everything about its appearance lives here, so the design can be swapped without
 /// touching the tuck behaviour. The view fills the tab window; `visibleWidth` is the part on screen.
 final class TuckTabView: NSView {
-    static let visibleWidth: CGFloat = 25        // part of the pill on screen at rest
-    static let pillSize = NSSize(width: 40, height: 44)
-    static let slide: CGFloat = 4                // extra pt it slides out on hover
+    static let visibleWidth: CGFloat = 35        // part of the pill on screen at rest
+    static let pillSize = NSSize(width: 50, height: 48)
+    static let slide: CGFloat = 5                // extra pt it slides out on hover
     static let pad: CGFloat = 6                  // transparent room for the shadow (inward side)
     static var windowSize: NSSize { NSSize(width: visibleWidth + slide + pad, height: pillSize.height + 16) }
 
     private let shadowHost = NSView()
     private let vev = NSVisualEffectView()
+    private let overlay = NSView()
+    private let highlight = CAGradientLayer()
     private let glyphView = NSView()
     private let dot = NSView()
     private var side: FloatingPanel.Side = .left
@@ -70,19 +72,25 @@ final class TuckTabView: NSView {
         wantsLayer = true
         shadowHost.wantsLayer = true
         shadowHost.layer?.shadowColor = NSColor.black.cgColor
-        shadowHost.layer?.shadowOpacity = 0.25
-        shadowHost.layer?.shadowRadius = 6
+        shadowHost.layer?.shadowOpacity = 0.18
+        shadowHost.layer?.shadowRadius = 8
         shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -1.5)
-        vev.material = .hudWindow; vev.blendingMode = .behindWindow; vev.state = .active
+        vev.material = .hudWindow; vev.appearance = NSAppearance(named: .vibrantLight); vev.blendingMode = .behindWindow; vev.state = .active
         vev.wantsLayer = true
         vev.layer?.cornerRadius = 14
         vev.layer?.cornerCurve = .continuous
         vev.layer?.masksToBounds = true
+        overlay.wantsLayer = true
+        overlay.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.2).cgColor
+        highlight.colors = [NSColor.white.withAlphaComponent(0.35).cgColor, NSColor.white.withAlphaComponent(0).cgColor]
+        highlight.startPoint = CGPoint(x: 0.5, y: 1); highlight.endPoint = CGPoint(x: 0.5, y: 0.55)
+        overlay.layer?.addSublayer(highlight)
         glyphView.wantsLayer = true
         dot.wantsLayer = true
         dot.alphaValue = 0
         addSubview(shadowHost)
         shadowHost.addSubview(vev)
+        vev.addSubview(overlay)
         vev.addSubview(glyphView)
         vev.addSubview(dot)
         refreshAppearance()
@@ -95,16 +103,16 @@ final class TuckTabView: NSView {
     private func refreshAppearance() {
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            vev.layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.12).cgColor
-            vev.layer?.borderWidth = 1 / scale
+            vev.layer?.borderColor = NSColor.white.withAlphaComponent(0.55).cgColor
+            vev.layer?.borderWidth = 0.5
             dot.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
         }
         // Robot glyph: the menu-bar drawing, tinted with the primary colour, redrawn per backing scale.
         let base = AppDelegate.robotIcon()
-        let tint = effectiveAppearance.name.rawValue.lowercased().contains("dark") ? NSColor.white : NSColor.black
+        let tint = NSColor(srgbRed: 0x3a/255.0, green: 0x3a/255.0, blue: 0x3c/255.0, alpha: 1)
         let g = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { r in
             base.draw(in: r)
-            tint.withAlphaComponent(0.9).setFill()
+            tint.withAlphaComponent(0.85).setFill()
             r.fill(using: .sourceIn)
             return true
         }
@@ -125,9 +133,11 @@ final class TuckTabView: NSView {
         super.layout()
         shadowHost.frame = pillFrame()
         vev.frame = shadowHost.bounds
+        overlay.frame = vev.bounds
+        highlight.frame = overlay.bounds
         shadowHost.layer?.shadowPath = CGPath(roundedRect: shadowHost.bounds, cornerWidth: 14, cornerHeight: 14, transform: nil)
         // Robot sits ~4pt inside the screen edge, so the edge cuts through it (leaning around the corner).
-        let g: CGFloat = 20, p = Self.pillSize
+        let g: CGFloat = 22, p = Self.pillSize
         let hidden = p.width - Self.visibleWidth
         let cx = side == .left ? hidden + 4 : p.width - hidden - 4
         glyphView.frame = NSRect(x: cx - g / 2, y: (p.height - g) / 2, width: g, height: g)
@@ -151,7 +161,7 @@ final class TuckTabView: NSView {
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             shadowHost.animator().frame = pillFrame()
         }
-        vev.material = on ? .popover : .hudWindow
+        overlay.layer?.backgroundColor = NSColor.white.withAlphaComponent(on ? 0.28 : 0.2).cgColor
         guard let layer = glyphView.layer else { return }
         layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
         layer.position = CGPoint(x: glyphView.frame.midX, y: glyphView.frame.midY)
@@ -325,6 +335,7 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
         model.onExpandedChange = { [weak self] in self?.setExpanded($0) }
         model.onInputHeightChange = { [weak self] h in self?.setBarHeight(h) }
         model.onHide = { [weak self] in self?.hide() }
+        model.onClose = { [weak self] in self?.hideAndResetPlacement() }
         model.onReattach = { [weak self] in self?.reattach(); self?.present() }
         model.isPanelVisible = { [weak self] in self?.isVisible ?? false }
         model.panelWindowNumber = { [weak self] in self.map { $0.windowNumber > 0 ? $0.windowNumber : nil } ?? nil }
@@ -367,8 +378,36 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
 
     func toggle() { isVisible ? hide() : present() }
 
-    func hide() {
-        guard isVisible else { return }
+    /// Close (X) button: hide, then forget any detached/snapped/tucked placement so the next show is anchored under the icon.
+    func hideAndResetPlacement() {
+        guard isVisible else { resetPlacement(); return }
+        hide(then: { [weak self] in self?.resetPlacement() })
+    }
+
+    private func resetPlacement() {
+        dragActive = false
+        detached = false; side = nil
+        defaults.set(false, forKey: "panel.v3.detached")
+        defaults.removeObject(forKey: "panel.v3.detTopLeft")
+        defaults.removeObject(forKey: "panel.v3.edge")
+        model.panelDetached = false
+        if tabWin.isVisible { tabWin.orderOut(nil) }
+        tucked = false; peeking = false
+        if inset == 0 {
+            var r = frame; r.size.height += Self.arrowH; inset = Self.arrowH
+            programmatic += 1; setFrame(r, display: false); programmatic -= 1
+        }
+        container.inset = Self.arrowH
+        applyLimits()
+        let (f, ax) = anchoredFrame(contentH: contentHeight, width: frame.width)
+        programmatic += 1; setFrame(f, display: false); programmatic -= 1
+        container.arrowX = ax
+        container.arrow.alphaValue = 1
+        save()
+    }
+
+    func hide(then: (() -> Void)? = nil) {
+        guard isVisible else { then?(); return }
         hideToken += 1
         let tok = hideToken
         Dictation.shared.stop()
@@ -379,6 +418,7 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
             guard let self, tok == self.hideToken else { return }
             self.orderOut(nil)
             self.alphaValue = 1
+            then?()
         })
     }
 

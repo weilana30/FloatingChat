@@ -305,13 +305,13 @@ struct ChatView: View {
     /// Subtle close button: hides the panel; Option-click quits.
     private func closeButton(size: CGFloat) -> some View {
         Button {
-            if NSEvent.modifierFlags.contains(.option) { NSApp.terminate(nil) } else { model.onHide?() }
+            if NSEvent.modifierFlags.contains(.option) { NSApp.terminate(nil) } else { model.onClose?() }
         } label: {
             Image(systemName: "xmark").font(.system(size: size > 20 ? 10 : 8, weight: .semibold))
                 .foregroundStyle(.secondary).frame(width: size, height: size)
         }
         .buttonStyle(Pressable())
-        .help("Close (Esc). Option-click to quit.")
+        .help("Close and reset position. Option-click to quit.")
     }
 
     private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {

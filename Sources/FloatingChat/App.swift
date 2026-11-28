@@ -221,7 +221,7 @@ extension AppDelegate {
         case "picker": m.chooseOneWindow()
         case "show": panel.present()
         case "hide": panel.hide()
-        case "close": panel.hide()
+        case "close": m.onClose?()
         case "detach":
             let x = Double(i["x"] ?? "") ?? 40, y = Double(i["y"] ?? "") ?? 400
             panel.debugDrop(topLeft: NSPoint(x: x, y: y))

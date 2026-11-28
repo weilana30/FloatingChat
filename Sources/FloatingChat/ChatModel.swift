@@ -73,6 +73,7 @@ final class ChatModel {
     var dictationTick = 0
     var panelDetached = false            // mirrored from FloatingPanel (for the + menu)
     @ObservationIgnored var hasDraft = false
+    @ObservationIgnored var onClose: (() -> Void)?
     @ObservationIgnored var onReattach: (() -> Void)?
     @ObservationIgnored var inputHeight: CGFloat = 44
     @ObservationIgnored var onInputHeightChange: ((CGFloat) -> Void)?
