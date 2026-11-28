@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import ImageIO
 
 @main
 enum Main {
@@ -81,15 +82,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         let capItem = NSMenuItem(title: "Screen Context", action: nil, keyEquivalent: "")
         let cap = NSMenu()
-        let isWin = model.captureEnabled && model.captureTarget != .display
         for (title, sym, tag, on) in [("Full Screen", "display", 0, model.captureEnabled && model.captureTarget == .display),
-                                      ("One Window\u{2026}", "macwindow", 1, isWin),
+                                      ("One Window\u{2026}", "macwindow", 1, model.isWindowTarget),
+                                      ("Select Region\u{2026}", "rectangle.dashed", 3, model.isRegionTarget),
                                       ("No Screen", "eye.slash", 2, !model.captureEnabled)] {
             let it = cap.addItem(withTitle: title, action: #selector(pickCapture(_:)), keyEquivalent: "")
             it.target = self
             it.tag = tag
             it.image = NSImage(systemSymbolName: sym, accessibilityDescription: title)
             it.state = on ? .on : .off
+        }
+        if model.isRegionTarget {
+            for (title, sym, tag) in [("Edit Region\u{2026}", "crop", 4), ("Remove Region", "xmark.rectangle", 5)] {
+                let it = cap.addItem(withTitle: title, action: #selector(pickCapture(_:)), keyEquivalent: "")
+                it.target = self; it.tag = tag
+                it.image = NSImage(systemSymbolName: sym, accessibilityDescription: title)
+            }
         }
         capItem.submenu = cap
         menu.addItem(capItem)
@@ -124,6 +132,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch sender.tag {
         case 0: model.chooseFullScreen()
         case 1: model.chooseOneWindow()
+        case 3: model.chooseRegion()
+        case 4: model.chooseRegion(editing: true)
+        case 5: model.removeRegion()
         default: model.chooseNoScreen()
         }
     }
@@ -219,6 +230,28 @@ extension AppDelegate {
         case "renameChat": if let id = UUID(uuidString: i["id"] ?? "") { m.rename(id, to: i["title"] ?? "") }
         case "sidebar": m.setExpanded(true); m.sidebarOpen = (i["open"] ?? "1") == "1"
         case "picker": m.chooseOneWindow()
+        case "regionPicker": m.chooseRegion()
+        case "editRegion": m.chooseRegion(editing: true)
+        case "removeRegion": m.removeRegion()
+        case "regionCancel": RegionPicker.shared.cancel()
+        case "setRegion":
+            let did = CGMainDisplayID()
+            let r = CGRect(x: Double(i["x"] ?? "") ?? 0, y: Double(i["y"] ?? "") ?? 0, width: Double(i["w"] ?? "") ?? 400, height: Double(i["h"] ?? "") ?? 300)
+            m.captureEnabled = true; m.captureTarget = .region(displayID: did, rect: r)
+            tl.info("TEST_REGION set display=\(did) rect=\(NSStringFromRect(r), privacy: .public)")
+        case "captureTest":
+            Task { @MainActor in
+                do {
+                    let panelNo = self.panel.windowNumber > 0 ? [self.panel.windowNumber] : []
+                    let r = try await Capture.snapshot(m.captureTarget, excludingWindowNumbers: panelNo)
+                    var px = "?"
+                    if let src = CGImageSourceCreateWithURL(r.url as CFURL, nil), let pr = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
+                        px = "\(pr[kCGImagePropertyPixelWidth] ?? "?")x\(pr[kCGImagePropertyPixelHeight] ?? "?")"
+                    }
+                    if case .region(let d, let rect) = m.captureTarget, !r.fellBackToDisplay { RegionFlash.show(displayID: d, rect: rect) }
+                    tl.info("TEST_CAPTURE path=\(r.url.path, privacy: .public) px=\(px, privacy: .public) fellBack=\(r.fellBackToDisplay) scale=\(Capture.backingScale(of: CGMainDisplayID()))")
+                } catch { tl.error("TEST_ERROR capture \(error.localizedDescription, privacy: .public)") }
+            }
         case "show": panel.present()
         case "hide": panel.hide()
         case "close": m.onClose?()

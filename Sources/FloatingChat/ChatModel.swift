@@ -430,12 +430,14 @@ final class ChatModel {
     var targetShortName: String {
         if !captureEnabled { return "No Screen" }
         if case .window(_, let app, _, _) = captureTarget { return app }
+        if case .region(_, let r) = captureTarget { return "Region \(Int(r.width)) \u{00D7} \(Int(r.height))" }
         return "Full Screen"
     }
 
     var targetSymbol: String {
         if !captureEnabled { return "eye.slash" }
         if case .window = captureTarget { return "macwindow" }
+        if case .region = captureTarget { return "rectangle.dashed" }
         return "display"
     }
 
@@ -447,6 +449,18 @@ final class ChatModel {
 
     func chooseFullScreen() { captureEnabled = true; captureTarget = .display }
     func chooseNoScreen() { captureEnabled = false }
+
+    func removeRegion() { if isRegionTarget { captureEnabled = false; captureTarget = .display } }
+
+    var isWindowTarget: Bool { if captureEnabled, case .window = captureTarget { return true }; return false }
+    var isRegionTarget: Bool { if captureEnabled, case .region = captureTarget { return true }; return false }
+
+    /// Opens the region picker; on a selection, targets that region. Cancel leaves everything unchanged.
+    func chooseRegion(editing: Bool = false) {
+        Task { @MainActor in
+            if let t = await RegionPicker.shared.pick(editing: editing ? captureTarget : nil) { captureEnabled = true; captureTarget = t }
+        }
+    }
 
     /// Opens the window picker; on a pick, targets that window. Cancel leaves everything unchanged.
     func chooseOneWindow() {
@@ -536,8 +550,9 @@ final class ChatModel {
                     log.info("capture ok: \(r.url.path, privacy: .public) bytes=\(size) fellBack=\(r.fellBackToDisplay)")
                     self.attach(r.url, to: userMsg.id)
                     self.captureFlashTick += 1
+                    if !r.fellBackToDisplay, case .region(let d, let rect) = target { RegionFlash.show(displayID: d, rect: rect) }
                     if r.fellBackToDisplay {
-                        self.insertNotice("Window not found \u{2014} captured the screen", before: userMsg.id, after: true)
+                        self.insertNotice(target.isRegion ? "Region\u{2019}s display not found \u{2014} captured the screen" : "Window not found \u{2014} captured the screen", before: userMsg.id, after: true)
                     }
                 } catch {
                     guard self.activeTurn == turn else { return }

@@ -256,8 +256,16 @@ struct ChatView: View {
                     Label("Full Screen", systemImage: model.captureEnabled && model.captureTarget == .display ? "checkmark" : "display")
                 }
                 Button { model.chooseOneWindow() } label: {
-                    Label(model.captureEnabled && model.captureTarget != .display ? "One Window\u{2026} (\(model.targetShortName))" : "One Window\u{2026}",
-                          systemImage: model.captureEnabled && model.captureTarget != .display ? "checkmark" : "macwindow")
+                    Label(model.isWindowTarget ? "One Window\u{2026} (\(model.targetShortName))" : "One Window\u{2026}",
+                          systemImage: model.isWindowTarget ? "checkmark" : "macwindow")
+                }
+                Button { model.chooseRegion() } label: {
+                    Label(model.isRegionTarget ? "Select Region\u{2026} (\(model.targetShortName.replacingOccurrences(of: "Region ", with: "")))" : "Select Region\u{2026}",
+                          systemImage: model.isRegionTarget ? "checkmark" : "rectangle.dashed")
+                }
+                if model.isRegionTarget {
+                    Button { model.chooseRegion(editing: true) } label: { Label("Edit Region\u{2026}", systemImage: "crop") }
+                    Button { model.removeRegion() } label: { Label("Remove Region", systemImage: "xmark.rectangle") }
                 }
                 Button { model.chooseNoScreen() } label: {
                     Label("No Screen", systemImage: !model.captureEnabled ? "checkmark" : "eye.slash")

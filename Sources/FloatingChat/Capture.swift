@@ -8,6 +8,20 @@ import UniformTypeIdentifiers
 enum CaptureTarget: Codable, Hashable {
     case display
     case window(id: CGWindowID, app: String, title: String, bundleID: String?)
+    /// A rectangle on one display, in display points with a top-left origin (as ScreenCaptureKit expects).
+    case region(displayID: CGDirectDisplayID, rect: CGRect)
+
+    func hash(into h: inout Hasher) {
+        switch self {
+        case .display: h.combine(0)
+        case .window(let id, _, _, _): h.combine(1); h.combine(id)
+        case .region(let d, let r): h.combine(2); h.combine(d); h.combine(Double(r.minX)); h.combine(Double(r.minY)); h.combine(Double(r.width)); h.combine(Double(r.height))
+        }
+    }
+}
+
+extension CaptureTarget {
+    var isRegion: Bool { if case .region = self { return true }; return false }
 }
 
 struct CaptureWindowInfo: Identifiable, Hashable {
@@ -112,6 +126,33 @@ enum Capture {
             }
         }
 
+        if case .region(let displayID, let rect) = target {
+            if let display = c.displays.first(where: { $0.displayID == displayID }) {
+                let bounds = CGRect(x: 0, y: 0, width: CGFloat(display.width), height: CGFloat(display.height))
+                let r = rect.intersection(bounds).integral
+                if r.width >= 1, r.height >= 1 {
+                    let ownNumbers = Set(excludingWindowNumbers.map { CGWindowID($0) })
+                    let exclude = c.windows.filter { ownNumbers.contains($0.windowID) || isOwn($0) }
+                    let scale = await MainActor.run { backingScale(of: displayID) }
+                    let px = CGSize(width: r.width * scale, height: r.height * scale)
+                    let k = min(1, maxLongEdge / max(px.width, px.height))
+                    let config = SCStreamConfiguration()
+                    config.sourceRect = r
+                    config.width = max(1, Int((px.width * k).rounded()))
+                    config.height = max(1, Int((px.height * k).rounded()))
+                    config.showsCursor = false
+                    config.capturesAudio = false
+                    do {
+                        let image = try await SCScreenshotManager.captureImage(
+                            contentFilter: SCContentFilter(display: display, excludingWindows: exclude), configuration: config)
+                        return (try write(image), false)
+                    } catch let e as CaptureError { throw e }
+                    catch { throw CaptureError.failed(error.localizedDescription) }
+                }
+            }
+            fellBack = true
+        }
+
         if filter == nil {
             let wanted = await mouseDisplayID()
             guard let display = c.displays.first(where: { $0.displayID == wanted }) ?? c.displays.first else {
@@ -143,6 +184,10 @@ enum Capture {
             throw CaptureError.failed(error.localizedDescription)
         }
         return (try write(image), fellBack)
+    }
+
+    @MainActor static func backingScale(of displayID: CGDirectDisplayID) -> CGFloat {
+        NSScreen.screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayID }?.backingScaleFactor ?? 2
     }
 
     private static func scaleFor(frame: CGRect, displays: [SCDisplay]) -> CGFloat {
