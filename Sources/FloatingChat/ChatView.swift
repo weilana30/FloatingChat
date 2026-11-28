@@ -1,0 +1,696 @@
+import SwiftUI
+import AppKit
+
+@MainActor
+struct ChatView: View {
+    @Bindable var model: ChatModel
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+    @State private var flash = false
+    @State private var pulse = false
+    @State private var fieldWidth: CGFloat = 200
+    @State private var hoverUsage = false
+
+    /// Height of the input text (1...8 lines), measured with the same font and the field's width.
+    private var totalInputHeight: CGFloat { fieldHeight + 42 + (dictation.notice != nil ? 28 : 0) }
+    private func reportHeight() { model.inputHeight = totalInputHeight; model.onInputHeightChange?(totalInputHeight) }
+
+    private var fieldHeight: CGFloat {
+        let font = NSFont.systemFont(ofSize: 13)
+        let line: CGFloat = 16.5
+        let t = draft.isEmpty ? "x" : (draft.hasSuffix("\n") ? draft + "x" : draft)
+        let r = (t as NSString).boundingRect(with: NSSize(width: max(40, fieldWidth - 2), height: .greatestFiniteMagnitude),
+                                              options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
+        let lines = min(8, max(1, Int((r.height / 16).rounded())))
+        return lines == 1 ? 26 : CGFloat(lines) * line + 10
+    }
+    private let dictation = Dictation.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var spring: Animation { reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 0.85) }
+    private var canSend: Bool { model.isSending || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if model.isExpanded {
+                header.transition(.opacity)
+                ZStack(alignment: .leading) {
+                    transcript
+                    if model.sidebarOpen {
+                        Color.black.opacity(0.12)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .padding(.horizontal, 6).padding(.top, 6)
+                            .contentShape(Rectangle())
+                            .onTapGesture { closeSidebar() }
+                            .transition(.opacity)
+                            .zIndex(1)
+                        SidebarView(model: model)
+                            .frame(width: 208)
+                            .padding(.leading, 6).padding(.top, 6)
+                            .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
+                            .zIndex(2)
+                    }
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+            inputRow
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .ignoresSafeArea()
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5).allowsHitTesting(false).ignoresSafeArea())
+        .animation(spring, value: model.isExpanded)
+        .animation(spring, value: model.sidebarOpen)
+        .onChange(of: model.focusTick) { focused = true }
+        .onAppear { focused = true }
+        .onChange(of: draft) { model.hasDraft = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        .onChange(of: model.draftToRestore) {
+            if let d = model.draftToRestore { draft = d; model.draftToRestore = nil }
+        }
+    }
+
+    private func closeSidebar() { model.sidebarOpen = false; model.focusTick += 1 }
+
+    // MARK: Header
+
+    private var header: some View {
+        HStack(spacing: 4) {
+            iconButton("sidebar.left", help: "Chats and projects") { model.sidebarOpen.toggle() }
+            HStack(spacing: 5) {
+                Image(systemName: model.currentProject == nil ? "tray" : "folder").font(.system(size: 10))
+                Text(model.currentProject?.name ?? "General").lineLimit(1)
+                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary)
+                Text(model.currentTitle).lineLimit(1).truncationMode(.tail).foregroundStyle(.primary.opacity(0.85))
+            }
+            .font(.system(size: 11)).foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            iconButton("square.and.pencil", help: "New chat (\u{2318}N)") { model.newChatInCurrentProject() }
+            closeButton(size: 26)
+        }
+        .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 0)
+        .frame(height: 36)
+    }
+
+    // MARK: Input
+
+    private var inputRow: some View {
+        VStack(spacing: 0) {
+            if let n = dictation.notice {
+                HStack(spacing: 8) {
+                    Image(systemName: "mic.slash").font(.system(size: 11))
+                    Text(n).font(.system(size: 11)).lineLimit(2)
+                    if let u = dictation.noticeURL { Button("Open Settings") { NSWorkspace.shared.open(u) }.controlSize(.small) }
+                    Spacer(minLength: 0)
+                    Button { dictation.notice = nil } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
+                        .buttonStyle(.plain)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 14).padding(.top, 6)
+            }
+            inputPill
+            slimRow
+        }
+        .onAppear { reportHeight() }
+        .onChange(of: totalInputHeight) { reportHeight() }
+    }
+
+    private var micButton: some View {
+        Button(action: toggleDictation) {
+            Image(systemName: dictation.isActive ? "mic.fill" : "mic")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(dictation.isActive ? Color.red : Color.secondary)
+                .frame(width: 26, height: 26)
+                .opacity(dictation.isActive && !reduceMotion && pulse ? 0.35 : 1)
+        }
+        .buttonStyle(Pressable())
+        .help(dictation.isActive ? "Stop dictation (\u{2318}D)" : "Dictate (\u{2318}D)")
+        .onChange(of: dictation.isActive) {
+            if dictation.isActive && !reduceMotion {
+                withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) { pulse = true }
+            } else { withAnimation(.default) { pulse = false } }
+        }
+        .onChange(of: model.dictationTick) { toggleDictation() }
+    }
+
+    private func toggleDictation() {
+        if dictation.isActive { dictation.stop(); return }
+        let sep = draft.isEmpty || draft.hasSuffix(" ") || draft.hasSuffix("\n") ? "" : " "
+        let base = draft + sep
+        let m = model
+        dictation.start { t in m.draftToRestore = base + t }
+    }
+
+    private var inputPill: some View {
+        HStack(alignment: .bottom, spacing: 4) {
+            plusMenu
+            TextField("Ask anything", text: $draft, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .lineLimit(1...8)
+                .background(GeometryReader { g in Color.clear.preference(key: FieldWidthKey.self, value: g.size.width) })
+                .onPreferenceChange(FieldWidthKey.self) { fieldWidth = $0 }
+                .focused($focused)
+                .frame(height: fieldHeight)
+                .onKeyPress(.return, phases: .down) { press in
+                    if press.modifiers.contains(.shift) {
+                        // Insert at the caret via the active field editor.
+                        NSApp.sendAction(#selector(NSTextView.insertNewlineIgnoringFieldEditor(_:)), to: nil, from: nil)
+                        return .handled
+                    }
+                    submit(); return .handled
+                }
+                .onKeyPress(.escape, phases: .down) { _ in
+                    if model.sidebarOpen { closeSidebar() } else if model.isExpanded { model.setExpanded(false) } else { model.onHide?() }
+                    return .handled
+                }
+            micButton
+            Button(action: { model.isSending ? model.stop() : submit() }) {
+                Image(systemName: model.isSending ? "stop.circle.fill" : "arrow.up.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.5))
+                    .frame(width: 26, height: 26)
+            }
+            .buttonStyle(Pressable())
+            .disabled(!canSend)
+            .help(model.isSending ? "Stop" : "Send")
+        }
+        .padding(.horizontal, 7).padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.primary.opacity(0.06)))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+        .padding(.horizontal, 8).padding(.top, 6)
+    }
+
+    /// Slim text-control row under the bar: expand chevron at the left; model, effort and usage ring at the right.
+    private var slimRow: some View {
+        HStack(spacing: 2) {
+            Button { model.setExpanded(!model.isExpanded) } label: {
+                Image(systemName: "chevron.up").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(model.isExpanded ? 0 : 180)).animation(spring, value: model.isExpanded)
+                    .frame(width: 22, height: 18)
+            }
+            .buttonStyle(Pressable()).help(model.isExpanded ? "Collapse (\u{2318}\u{21E7}E)" : "Expand (\u{2318}\u{21E7}E)")
+            Spacer(minLength: 4)
+            modelMenu
+            effortMenu
+            usageRing
+            if !model.isExpanded { closeButton(size: 18).padding(.leading, 2) }
+        }
+        .padding(.horizontal, 14).padding(.bottom, 4).frame(height: 22)
+    }
+
+    private func rowLabel(_ s: String, secondary: Bool = false) -> some View {
+        Text(s).font(.system(size: 11)).lineLimit(1)
+            .foregroundStyle(secondary ? Color.secondary : Color.primary.opacity(0.75))
+            .padding(.horizontal, 5).frame(height: 18).contentShape(Rectangle())
+    }
+
+    private var modelMenu: some View {
+        Menu {
+            ForEach(Provider.allCases) { p in
+                Section(p.title) {
+                    ForEach(model.models(for: p), id: \.self) { m in
+                        Button {
+                            model.select(p, model: m)
+                            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+                        } label: {
+                            if p == model.provider && m == model.model { Label(displayModelName(m), systemImage: "checkmark") } else { Text(displayModelName(m)) }
+                        }
+                    }
+                    Button("Custom\u{2026}") { promptCustomModel(p) }
+                }
+            }
+        } label: { rowLabel(displayModelName(model.model)) }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Model (\(model.provider.title))")
+    }
+
+    private var effortMenu: some View {
+        Menu {
+            ForEach(model.provider.effortLevels, id: \.self) { e in
+                Button { model.effort = e } label: {
+                    if e == model.effort { Label(effortLabel(e), systemImage: "checkmark") } else { Text(effortLabel(e)) }
+                }
+            }
+        } label: { rowLabel(effortLabel(model.effort), secondary: true) }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Effort level")
+    }
+
+    private var usageRing: some View {
+        let snap = model.usage.snapshots[model.provider]
+        return UsageRing(snapshot: snap)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                hoverUsage = inside
+                DispatchQueue.main.asyncAfter(deadline: .now() + (inside ? 0.25 : 0.2)) {
+                    if hoverUsage == inside { model.usagePopover = inside }
+                }
+            }
+            .onTapGesture { model.usagePopover.toggle() }
+            .popover(isPresented: $model.usagePopover, arrowEdge: .bottom) { UsageCard(provider: model.provider, snapshot: snap) }
+            .help("Usage remaining")
+    }
+
+    private var plusMenu: some View {
+        Menu {
+            Section("Screen Context") {
+                Button { model.chooseFullScreen() } label: {
+                    Label("Full Screen", systemImage: model.captureEnabled && model.captureTarget == .display ? "checkmark" : "display")
+                }
+                Button { model.chooseOneWindow() } label: {
+                    Label(model.captureEnabled && model.captureTarget != .display ? "One Window\u{2026} (\(model.targetShortName))" : "One Window\u{2026}",
+                          systemImage: model.captureEnabled && model.captureTarget != .display ? "checkmark" : "macwindow")
+                }
+                Button { model.chooseNoScreen() } label: {
+                    Label("No Screen", systemImage: !model.captureEnabled ? "checkmark" : "eye.slash")
+                }
+            }
+            Divider()
+            if model.panelDetached { Button("Reattach to Menu Bar") { model.onReattach?() } }
+            Button("New Chat") { model.newChatInCurrentProject() }
+            Button("New Project\u{2026}") { model.newProjectInteractive() }
+            Button(model.sidebarOpen ? "Hide Chats Sidebar" : "Show Chats Sidebar") {
+                if !model.isExpanded { model.setExpanded(true) }
+                model.sidebarOpen.toggle()
+            }
+        } label: {
+            Image(systemName: "plus").font(.system(size: 14, weight: .medium))
+                .foregroundStyle(model.captureEnabled ? Color.accentColor : Color.secondary)
+                .frame(width: 20, height: 26)
+                .background(Capsule().fill(Color.primary.opacity(flash ? 0.25 : 0)))
+                .scaleEffect(flash ? 1.12 : 1)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .frame(width: 22, height: 26)
+        .help("Screen: \(model.targetShortName). Click for screen context, new chat, projects.")
+        .onChange(of: model.captureFlashTick) {
+            withAnimation(.easeOut(duration: 0.075)) { flash = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.075) { withAnimation(.easeIn(duration: 0.075)) { flash = false } }
+        }
+        .padding(.trailing, 14)
+        .overlay(alignment: .trailing) {
+            Image(systemName: model.targetSymbol).font(.system(size: 9))
+                .foregroundStyle(model.captureEnabled ? Color.accentColor : Color.secondary.opacity(0.7))
+                .allowsHitTesting(false).padding(.trailing, 1)
+        }
+    }
+
+    private func submit() {
+        let t = draft
+        guard !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !model.isSending else { return }
+        dictation.stop()
+        draft = ""
+        model.send(t)
+    }
+
+    /// Subtle close button: hides the panel; Option-click quits.
+    private func closeButton(size: CGFloat) -> some View {
+        Button {
+            if NSEvent.modifierFlags.contains(.option) { NSApp.terminate(nil) } else { model.onHide?() }
+        } label: {
+            Image(systemName: "xmark").font(.system(size: size > 20 ? 10 : 8, weight: .semibold))
+                .foregroundStyle(.secondary).frame(width: size, height: size)
+        }
+        .buttonStyle(Pressable())
+        .help("Close (Esc). Option-click to quit.")
+    }
+
+    private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary).frame(width: 26, height: 26)
+        }
+        .buttonStyle(Pressable()).help(help)
+    }
+
+
+    private func promptCustomModel(_ p: Provider) {
+        let alert = NSAlert()
+        alert.messageText = "Custom \(p.title) model"
+        alert.informativeText = "Enter any model id the \(p.rawValue) CLI accepts."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.placeholderString = p.defaultModel
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Use Model")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn { model.addCustomModel(field.stringValue, for: p) }
+    }
+
+    // MARK: Transcript
+
+    private var transcript: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(model.messages) { m in
+                        MessageRow(message: m, canRetry: !model.isSending, onRetry: { model.retry(m.id) })
+                            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    }
+                    Color.clear.frame(height: 1).id("end")
+                }
+                .padding(.horizontal, 10).padding(.vertical, 10)
+                .animation(spring, value: model.messages.count)
+            }
+            .overlay { if model.messages.isEmpty { Text("Ask anything").font(.system(size: 13)).foregroundStyle(.tertiary) } }
+            .onChange(of: model.messages.last?.text) { proxy.scrollTo("end", anchor: .bottom) }
+            .onChange(of: model.messages.count) { proxy.scrollTo("end", anchor: .bottom) }
+        }
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.03)))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5).allowsHitTesting(false))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 6).padding(.top, 6)
+    }
+}
+
+private struct FieldWidthKey: PreferenceKey {
+    static let defaultValue: CGFloat = 200
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+private struct MessageRow: View {
+    let message: ChatMessage
+    var canRetry = true
+    var onRetry: () -> Void = {}
+
+    var body: some View {
+        switch message.role {
+        case .user:
+            HStack {
+                Spacer(minLength: 48)
+                VStack(alignment: .trailing, spacing: 6) {
+                    Text(message.text).font(.system(size: 13)).foregroundStyle(.white).textSelection(.enabled)
+                        .padding(.horizontal, 13).padding(.vertical, 8)
+                        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.accentColor))
+                }
+            }
+        case .assistant:
+            AssistantRow(message: message, canRetry: canRetry, onRetry: onRetry)
+        case .notice, .error:
+            let isError = message.role == .error
+            HStack {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label { Text(message.text).textSelection(.enabled) }
+                        icon: { Image(systemName: isError ? "exclamationmark.triangle" : "info.circle") }
+                        .font(.system(size: 11))
+                        .foregroundStyle(isError ? Color.red.opacity(0.85) : Color.secondary)
+                    if message.showSettingsButton {
+                        Button("Open Privacy Settings") { Capture.openPrivacySettings() }
+                            .controlSize(.small)
+                    }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isError ? Color.red.opacity(0.08) : Color.primary.opacity(0.05)))
+                Spacer(minLength: 24)
+            }
+        }
+    }
+}
+
+private func copyToPasteboard(_ s: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(s, forType: .string)
+}
+
+private struct AssistantRow: View {
+    let message: ChatMessage
+    let canRetry: Bool
+    let onRetry: () -> Void
+    @State private var hover = false
+    @State private var copied = false
+    @State private var webHeight: CGFloat = 18
+    @State private var vote = 0   // 1 up, -1 down; local UI state only
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var showActions: Bool { !message.isStreaming && !message.text.isEmpty }
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 6) {
+                if message.isStreaming && message.text.isEmpty {
+                    ThinkingView().transition(reduceMotion ? .opacity : .asymmetric(insertion: .opacity, removal: .scale(scale: 1.5).combined(with: .opacity)))
+                }
+                else {
+                    MessageWebView(text: message.text, height: $webHeight)
+                        .frame(height: max(webHeight, 18))
+                }
+            }
+            .padding(.horizontal, 11).padding(.vertical, 9)
+            .animation(.easeOut(duration: 0.25), value: message.text.isEmpty)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+            .overlay(alignment: .bottomTrailing) {
+                if showActions {
+                    HStack(spacing: 2) {
+                        action(copied ? "checkmark" : "doc.on.doc", "Copy") {
+                            copyToPasteboard(message.text); copied = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
+                        }
+                        action("arrow.clockwise", "Retry with a fresh screenshot") { onRetry() }.disabled(!canRetry)
+                        action(vote == 1 ? "hand.thumbsup.fill" : "hand.thumbsup", "Good response") { vote = vote == 1 ? 0 : 1 }
+                        action(vote == -1 ? "hand.thumbsdown.fill" : "hand.thumbsdown", "Bad response") { vote = vote == -1 ? 0 : -1 }
+                    }
+                    .padding(.horizontal, 2)
+                    .background(Capsule().fill(.regularMaterial))
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                    .padding(5)
+                    .opacity(hover ? 1 : 0)
+                    .animation(.easeInOut(duration: 0.15), value: hover)
+                }
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+    }
+
+    private func action(_ symbol: String, _ help: String, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            Image(systemName: symbol).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 24, height: 22)
+        }
+        .buttonStyle(Pressable()).help(help)
+    }
+}
+
+/// Hover scale 1.06 + highlight, press 0.94.
+private struct Pressable: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { PressBody(configuration: configuration) }
+    struct PressBody: View {
+        let configuration: ButtonStyleConfiguration
+        @State private var hover = false
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        var body: some View {
+            configuration.label
+                .background(Capsule().fill(Color.primary.opacity(hover ? 0.08 : 0)))
+                .scaleEffect(configuration.isPressed ? 0.94 : hover ? 1.06 : 1)
+                .animation(reduceMotion ? .easeOut(duration: 0.1) : .spring(response: 0.25, dampingFraction: 0.8), value: hover)
+                .animation(reduceMotion ? .easeOut(duration: 0.1) : .spring(response: 0.25, dampingFraction: 0.8), value: configuration.isPressed)
+                .onHover { hover = $0 }
+        }
+    }
+}
+
+
+// MARK: - Sidebar
+
+@MainActor private struct SidebarView: View {
+    @Bindable var model: ChatModel
+    @State private var query = ""
+    @State private var collapsed: Set<String> = []
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private struct Section: Identifiable {
+        let key: String
+        let project: Project?
+        let chats: [Chat]
+        var id: String { key }
+    }
+
+    private var sections: [Section] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        let visible = model.chats
+            .filter { !$0.messages.isEmpty || $0.id == model.currentChatID }
+            .filter { q.isEmpty || ($0.title.isEmpty ? "New Chat" : $0.title).localizedCaseInsensitiveContains(q) }
+            .sorted { $0.updatedAt > $1.updatedAt }
+        var out = model.projects.map { p in Section(key: p.id.uuidString, project: p, chats: visible.filter { $0.projectID == p.id }) }
+        out.append(Section(key: "general", project: nil, chats: visible.filter { c in c.projectID == nil || !model.projects.contains { $0.id == c.projectID } }))
+        return q.isEmpty ? out.filter { $0.project != nil || !$0.chats.isEmpty } : out.filter { !$0.chats.isEmpty }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 6) {
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(.secondary)
+                    TextField("Search", text: $query).textFieldStyle(.plain).font(.system(size: 12))
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(.tertiary) }
+                            .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 8).frame(height: 26)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.07)))
+                SidebarButton(symbol: "square.and.pencil", title: "New Chat") {
+                    model.newChatInCurrentProject(); model.sidebarOpen = false
+                }
+            }
+            .padding(8)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(sections) { sec in sectionView(sec) }
+                    if sections.isEmpty {
+                        Text(query.isEmpty ? "No chats yet" : "No results").font(.system(size: 11)).foregroundStyle(.tertiary)
+                            .frame(maxWidth: .infinity).padding(.top, 20)
+                    }
+                }
+                .padding(.horizontal, 6).padding(.bottom, 6)
+            }
+
+            Divider().opacity(0.5)
+            SidebarButton(symbol: "folder.badge.plus", title: "New Project\u{2026}") { model.newProjectInteractive() }
+                .padding(8)
+        }
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.regularMaterial))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .shadow(color: .black.opacity(0.18), radius: 10, x: 2, y: 0)
+    }
+
+    @ViewBuilder private func sectionView(_ sec: Section) -> some View {
+        let open = !collapsed.contains(sec.key) || !query.isEmpty
+        SectionHeader(project: sec.project, open: open,
+                      toggle: {
+                          withAnimation(reduceMotion ? .easeInOut(duration: 0.12) : .spring(response: 0.28, dampingFraction: 0.85)) {
+                              if collapsed.contains(sec.key) { collapsed.remove(sec.key) } else { collapsed.insert(sec.key) }
+                          }
+                      },
+                      newChat: { model.newChat(projectID: sec.project?.id); model.sidebarOpen = false },
+                      model: model)
+        if open {
+            ForEach(sec.chats) { c in
+                ChatRow(chat: c, isCurrent: c.id == model.currentChatID, model: model)
+                    .transition(.opacity)
+            }
+            if sec.chats.isEmpty { Text("No chats").font(.system(size: 11)).foregroundStyle(.tertiary).padding(.leading, 30).padding(.vertical, 3) }
+        }
+    }
+}
+
+@MainActor private struct SidebarButton: View {
+    let symbol: String, title: String, action: () -> Void
+    @State private var hover = false
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol).font(.system(size: 12)).frame(width: 16)
+                Text(title).font(.system(size: 12))
+                Spacer()
+            }
+            .padding(.horizontal, 8).frame(height: 26)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(hover ? 0.1 : 0.0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).foregroundStyle(.primary.opacity(0.85))
+        .onHover { hover = $0 }
+        .animation(.easeOut(duration: 0.1), value: hover)
+    }
+}
+
+@MainActor private struct SectionHeader: View {
+    let project: Project?
+    let open: Bool
+    let toggle: () -> Void
+    let newChat: () -> Void
+    let model: ChatModel
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold)).foregroundStyle(.tertiary)
+                .rotationEffect(.degrees(open ? 90 : 0)).frame(width: 10)
+            Image(systemName: project == nil ? "tray" : "folder").font(.system(size: 11)).foregroundStyle(.secondary)
+            Text(project?.name ?? "General").font(.system(size: 12, weight: .semibold)).lineLimit(1)
+            Spacer(minLength: 2)
+            Button(action: newChat) { Image(systemName: "plus").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary).frame(width: 18, height: 18) }
+                .buttonStyle(.plain).help("New chat in \(project?.name ?? "General")")
+                .opacity(hover ? 1 : 0)
+        }
+        .padding(.horizontal, 6).frame(height: 26)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(hover ? 0.06 : 0)))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: toggle)
+        .onHover { hover = $0 }
+        .animation(.easeOut(duration: 0.1), value: hover)
+        .padding(.top, 4)
+        .help(project?.folder?.path ?? "")
+        .contextMenu {
+            if let p = project {
+                Button("Rename\u{2026}") { model.promptRenameProject(p.id) }
+                Button("Change Folder\u{2026}") { model.changeFolderInteractive(p.id) }
+                Divider()
+                Button("Delete\u{2026}", role: .destructive) { model.confirmDeleteProject(p.id) }
+            } else {
+                Text("Chats without a project")
+            }
+        }
+    }
+}
+
+@MainActor private struct ChatRow: View {
+    let chat: Chat
+    let isCurrent: Bool
+    let model: ChatModel
+    @State private var hover = false
+
+    private var title: String { chat.title.isEmpty ? "New Chat" : chat.title }
+    private var timeText: String {
+        guard !chat.messages.isEmpty else { return "" }
+        if Date().timeIntervalSince(chat.updatedAt) < 60 { return "now" }
+        let f = RelativeDateTimeFormatter(); f.unitsStyle = .abbreviated
+        return f.localizedString(for: chat.updatedAt, relativeTo: Date())
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(title).font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 4)
+            if hover {
+                Menu {
+                    menuItems
+                } label: {
+                    Image(systemName: "ellipsis").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20).contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            } else {
+                Text(timeText).font(.system(size: 10)).foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.leading, 26).padding(.trailing, 6).frame(height: 26)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(isCurrent ? Color.accentColor.opacity(0.2) : Color.primary.opacity(hover ? 0.07 : 0)))
+        .contentShape(Rectangle())
+        .onTapGesture { model.switchTo(chat.id); model.sidebarOpen = false }
+        .onHover { hover = $0 }
+        .animation(.easeOut(duration: 0.1), value: hover)
+        .contextMenu { menuItems }
+    }
+
+    @ViewBuilder private var menuItems: some View {
+        Button("Rename\u{2026}") { model.promptRenameChat(chat.id) }
+        Menu("Move to Project") {
+            Button { model.moveChat(chat.id, toProject: nil) } label: {
+                Label("General", systemImage: chat.projectID == nil ? "checkmark" : "tray")
+            }
+            ForEach(model.projects) { p in
+                Button { model.moveChat(chat.id, toProject: p.id) } label: {
+                    Label(p.name, systemImage: chat.projectID == p.id ? "checkmark" : "folder")
+                }
+            }
+        }
+        Divider()
+        Button("Delete\u{2026}", role: .destructive) { model.confirmDeleteChat(chat.id) }
+    }
+}

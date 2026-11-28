@@ -1,0 +1,1093 @@
+import AppKit
+import SwiftUI
+
+/// Content container: vibrancy body (rounded) plus, while anchored, a small arrow strip on top.
+private final class PanelContainer: NSView {
+    static let arrowW: CGFloat = 20
+    let body = NSVisualEffectView()
+    let arrow = NSVisualEffectView()
+    var inset: CGFloat = 0 { didSet { needsLayout = true } }
+    var arrowX: CGFloat = 40 { didSet { needsLayout = true } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        for v in [body, arrow] {
+            v.material = .hudWindow
+            v.blendingMode = .behindWindow
+            v.state = .active
+        }
+        body.wantsLayer = true
+        body.layer?.cornerRadius = 16
+        body.layer?.cornerCurve = .continuous
+        body.layer?.masksToBounds = true
+        let h = FloatingPanel.arrowH + 1
+        arrow.maskImage = NSImage(size: NSSize(width: Self.arrowW, height: h), flipped: false) { r in
+            let p = NSBezierPath()
+            p.move(to: NSPoint(x: 0, y: 0))
+            p.line(to: NSPoint(x: r.width, y: 0))
+            p.line(to: NSPoint(x: r.width, y: 1))
+            p.line(to: NSPoint(x: r.width / 2 + 1.2, y: h - 1.2))
+            p.curve(to: NSPoint(x: r.width / 2 - 1.2, y: h - 1.2), controlPoint1: NSPoint(x: r.width / 2 + 0.5, y: h - 0.2), controlPoint2: NSPoint(x: r.width / 2 - 0.5, y: h - 0.2))
+            p.line(to: NSPoint(x: 0, y: 1))
+            p.close()
+            NSColor.black.setFill(); p.fill()
+            return true
+        }
+        addSubview(body)
+        addSubview(arrow)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        body.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - inset))
+        let h = FloatingPanel.arrowH + 1
+        arrow.frame = NSRect(x: arrowX - Self.arrowW / 2, y: bounds.height - FloatingPanel.arrowH - 1, width: Self.arrowW, height: h)
+    }
+}
+
+/// The look of the tucked tab: a small vibrancy pill sitting half off the screen edge, with the robot
+/// glyph peeking in. Everything about its appearance lives here, so the design can be swapped without
+/// touching the tuck behaviour. The view fills the tab window; `visibleWidth` is the part on screen.
+final class TuckTabView: NSView {
+    static let visibleWidth: CGFloat = 25        // part of the pill on screen at rest
+    static let pillSize = NSSize(width: 40, height: 44)
+    static let slide: CGFloat = 4                // extra pt it slides out on hover
+    static let pad: CGFloat = 6                  // transparent room for the shadow (inward side)
+    static var windowSize: NSSize { NSSize(width: visibleWidth + slide + pad, height: pillSize.height + 16) }
+
+    private let shadowHost = NSView()
+    private let vev = NSVisualEffectView()
+    private let glyphView = NSView()
+    private let dot = NSView()
+    private var side: FloatingPanel.Side = .left
+    private var hovering = false
+    private(set) var badge = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        shadowHost.wantsLayer = true
+        shadowHost.layer?.shadowColor = NSColor.black.cgColor
+        shadowHost.layer?.shadowOpacity = 0.25
+        shadowHost.layer?.shadowRadius = 6
+        shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -1.5)
+        vev.material = .hudWindow; vev.blendingMode = .behindWindow; vev.state = .active
+        vev.wantsLayer = true
+        vev.layer?.cornerRadius = 14
+        vev.layer?.cornerCurve = .continuous
+        vev.layer?.masksToBounds = true
+        glyphView.wantsLayer = true
+        dot.wantsLayer = true
+        dot.alphaValue = 0
+        addSubview(shadowHost)
+        shadowHost.addSubview(vev)
+        vev.addSubview(glyphView)
+        vev.addSubview(dot)
+        refreshAppearance()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); refreshAppearance() }
+    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); refreshAppearance() }
+
+    private func refreshAppearance() {
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            vev.layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.12).cgColor
+            vev.layer?.borderWidth = 1 / scale
+            dot.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+        }
+        // Robot glyph: the menu-bar drawing, tinted with the primary colour, redrawn per backing scale.
+        let base = AppDelegate.robotIcon()
+        let tint = effectiveAppearance.name.rawValue.lowercased().contains("dark") ? NSColor.white : NSColor.black
+        let g = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { r in
+            base.draw(in: r)
+            tint.withAlphaComponent(0.9).setFill()
+            r.fill(using: .sourceIn)
+            return true
+        }
+        glyphView.layer?.contentsScale = scale
+        glyphView.layer?.contents = g.layerContents(forContentsScale: scale)
+        glyphView.layer?.contentsGravity = .resizeAspect
+    }
+
+    func setSide(_ s: FloatingPanel.Side) { side = s; needsLayout = true }
+
+    private func pillFrame() -> NSRect {
+        let p = Self.pillSize, out = hovering ? Self.slide : 0
+        let x: CGFloat = side == .left ? Self.visibleWidth - p.width + out : bounds.width - Self.visibleWidth - out
+        return NSRect(x: x, y: (bounds.height - p.height) / 2, width: p.width, height: p.height)
+    }
+
+    override func layout() {
+        super.layout()
+        shadowHost.frame = pillFrame()
+        vev.frame = shadowHost.bounds
+        shadowHost.layer?.shadowPath = CGPath(roundedRect: shadowHost.bounds, cornerWidth: 14, cornerHeight: 14, transform: nil)
+        // Robot sits ~4pt inside the screen edge, so the edge cuts through it (leaning around the corner).
+        let g: CGFloat = 20, p = Self.pillSize
+        let hidden = p.width - Self.visibleWidth
+        let cx = side == .left ? hidden + 4 : p.width - hidden - 4
+        glyphView.frame = NSRect(x: cx - g / 2, y: (p.height - g) / 2, width: g, height: g)
+        let dd: CGFloat = 7
+        let dx = side == .left ? hidden + 18 : p.width - hidden - 18
+        dot.frame = NSRect(x: dx - dd / 2, y: p.height - 10 - dd / 2, width: dd, height: dd)
+        dot.layer?.cornerRadius = dd / 2
+    }
+
+    func setBadge(_ on: Bool) {
+        guard on != badge else { return }
+        badge = on
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.2; dot.animator().alphaValue = on ? 1 : 0 }
+    }
+
+    func setHover(_ on: Bool) {
+        guard on != hovering else { return }
+        hovering = on
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.16
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            shadowHost.animator().frame = pillFrame()
+        }
+        vev.material = on ? .popover : .hudWindow
+        guard let layer = glyphView.layer else { return }
+        layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        layer.position = CGPoint(x: glyphView.frame.midX, y: glyphView.frame.midY)
+        // Lean out toward the screen: small nudge plus ~6 degrees.
+        let dir: CGFloat = side == .left ? -1 : 1
+        var t = CATransform3DMakeTranslation(on ? -dir * 3 : 0, 0, 0)
+        t = CATransform3DRotate(t, on ? -dir * 6 * .pi / 180 : 0, 0, 0, 1)
+        let a = CASpringAnimation(keyPath: "transform")
+        a.fromValue = NSValue(caTransform3D: layer.presentation()?.transform ?? layer.transform)
+        a.toValue = NSValue(caTransform3D: t)
+        a.mass = 1; a.stiffness = 260; a.damping = 14
+        a.duration = a.settlingDuration
+        layer.transform = t
+        layer.add(a, forKey: "lean")
+    }
+}
+
+/// The tab window shown while the panel is tucked against a screen edge. Hover -> peek, click -> open.
+private final class TabPanel: NSPanel {
+    var onHover: (() -> Void)?
+    var onClick: (() -> Void)?
+    private var hoverItem: DispatchWorkItem?
+    private let tabView = TuckTabView(frame: NSRect(origin: .zero, size: TuckTabView.windowSize))
+
+    static var size: NSSize { TuckTabView.windowSize }
+
+    init() {
+        super.init(contentRect: NSRect(origin: .zero, size: Self.size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        isFloatingPanel = true
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        isOpaque = false; backgroundColor = .clear; hasShadow = false
+        hidesOnDeactivate = false; isReleasedWhenClosed = false
+        tabView.autoresizingMask = [.width, .height]
+        contentView = tabView
+        tabView.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+    }
+    override var canBecomeKey: Bool { false }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
+    func setSide(_ side: FloatingPanel.Side) { tabView.setSide(side) }
+    func setBadge(_ on: Bool) { tabView.setBadge(on) }
+    func hoverLook(_ on: Bool) { tabView.setHover(on) }
+
+    override func mouseEntered(with event: NSEvent) {
+        tabView.setHover(true)
+        hoverItem?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.onHover?() }
+        hoverItem = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: w)
+    }
+    override func mouseExited(with event: NSEvent) { hoverItem?.cancel(); tabView.setHover(false) }
+    override func mouseDown(with event: NSEvent) { hoverItem?.cancel(); onClick?() }
+    override func orderOut(_ sender: Any?) { tabView.setHover(false); super.orderOut(sender) }
+}
+
+/// Floating, non-activating vibrancy panel with an animated bar <-> full mode switch.
+/// Anchored to the menu-bar icon by default (with an arrow); can be dragged away (detach), snaps to
+/// screen edges, and tucks into a slim tab when snapped to the left/right edge and idle.
+final class FloatingPanel: NSPanel, NSWindowDelegate {
+    enum Side: String { case left, right }
+    static let barHeight: CGFloat = 68
+    static let arrowH: CGFloat = 8
+    private static let snapDistance: CGFloat = 80
+    private static let snapMargin: CGFloat = 8
+    private static let detachDistance: CGFloat = 20
+
+    private let model: ChatModel
+    private let defaults = UserDefaults.standard
+    private let container = PanelContainer(frame: .zero)
+    private var fullHeight: CGFloat
+    private var expanded: Bool
+    private var animating = false
+    private var barH: CGFloat = FloatingPanel.barHeight
+    private var animToken = 0
+
+    /// Screen frame of the status item's button (set by AppDelegate).
+    var anchorProvider: (() -> NSRect?)?
+    private(set) var detached: Bool
+    private var side: Side?
+    private(set) var tucked = false
+    private var inset: CGFloat
+    private var programmatic = 0
+    private var dragActive = false
+    private var pendingDrag: (p: NSPoint, t: CFTimeInterval)?   // mouse-down on a draggable area, not yet moved
+    private var dragGrab = NSPoint.zero                          // mouse offset inside the window
+    private var dragSamples: [(t: CFTimeInterval, p: NSPoint)] = []   // raw mouse positions
+    private var dragOver: (side: Side, amount: CGFloat)?         // raw distance pushed past a side edge
+    private static let rubberBand: CGFloat = 0.35
+    private static let pushTuckDistance: CGFloat = 40
+    private static let flickTuckSpeed: CGFloat = 900
+    // peek (hover-opened) state
+    private(set) var peeking = false
+    private var peekTimer: Timer?
+    private var peekExitAt: CFTimeInterval?
+    private var peekStart: CFTimeInterval = 0
+    private var shortIdle = false
+    private var tabToken = 0
+    /// Test override for the mouse position used by the peek logic (nil = the real mouse).
+    var debugMouse: NSPoint?
+    private var releaseT: CFTimeInterval = 0
+    var testLog: ((String) -> Void)?
+    // spring driver
+    private var springTimer: Timer?
+    private var springHoldsProgrammatic = false
+    private var springAlphaDriven = false
+    private var idleTimer: Timer?
+    private var lastActivity = Date()
+    private var hideToken = 0
+    private let tabWin = TabPanel()
+    private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    var tabWindowNumber: Int { tabWin.isVisible ? tabWin.windowNumber : 0 }
+    var tabFrame: NSRect { tabWin.frame }
+    func setTabBadge(_ on: Bool) { tabWin.setBadge(on) }
+    var arrowX: CGFloat { container.arrowX }
+
+    init(model: ChatModel) {
+        self.model = model
+        let d = UserDefaults.standard
+        let h = d.double(forKey: "panel.v2.fullHeight")
+        let w = d.double(forKey: "panel.v2.width")
+        let width = max(340, w == 0 ? 420 : w)
+        fullHeight = max(280, h == 0 ? 520 : h)
+        expanded = model.isExpanded
+        detached = d.bool(forKey: "panel.v3.detached")
+        inset = detached ? 0 : Self.arrowH
+        side = Side(rawValue: d.string(forKey: "panel.v3.edge") ?? "")
+        let height = (expanded ? fullHeight : Self.barHeight) + inset
+
+        var topLeft = NSPoint.zero
+        if detached, let s = d.string(forKey: "panel.v3.detTopLeft"), NSScreen.screens.contains(where: { $0.frame.contains(NSPointFromString(s)) }) {
+            topLeft = NSPointFromString(s)
+        } else {
+            detached = false; inset = Self.arrowH; side = nil
+            if let vis = NSScreen.main?.visibleFrame { topLeft = NSPoint(x: vis.midX - width / 2, y: vis.maxY - 4) }
+        }
+        super.init(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+                   styleMask: [.nonactivatingPanel, .titled, .resizable, .fullSizeContentView],
+                   backing: .buffered, defer: false)
+        setFrameTopLeftPoint(topLeft)
+
+        titleVisibility = .hidden
+        titlebarAppearsTransparent = true
+        [.closeButton, .miniaturizeButton, .zoomButton].forEach { standardWindowButton($0)?.isHidden = true }
+        isFloatingPanel = true
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        isMovableByWindowBackground = false   // dragging is handled in sendEvent (velocity, push-to-tuck)
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        delegate = self
+        applyLimits()
+
+        let host = NSHostingView(rootView: ChatView(model: model))
+        host.sizingOptions = []
+        host.frame = container.body.bounds
+        host.autoresizingMask = [.width, .height]
+        container.body.addSubview(host)
+        container.inset = inset
+        container.arrow.alphaValue = detached ? 0 : 1
+        contentView = container
+        container.frame = NSRect(origin: .zero, size: frame.size)
+        container.needsLayout = true
+        updateArrow()
+
+        model.panelDetached = detached
+        model.onExpandedChange = { [weak self] in self?.setExpanded($0) }
+        model.onInputHeightChange = { [weak self] h in self?.setBarHeight(h) }
+        model.onHide = { [weak self] in self?.hide() }
+        model.onReattach = { [weak self] in self?.reattach(); self?.present() }
+        model.isPanelVisible = { [weak self] in self?.isVisible ?? false }
+        model.panelWindowNumber = { [weak self] in self.map { $0.windowNumber > 0 ? $0.windowNumber : nil } ?? nil }
+
+        tabWin.onHover = { [weak self] in self?.untuck(peek: true) }
+        tabWin.onClick = { [weak self] in self?.untuck() }
+        NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { Dictation.shared.stop() }
+        }
+    }
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
+    // MARK: Show / hide
+
+    func present() {
+        if tucked { untuck(); return }
+        if peeking { promotePeek("present") }
+        hideToken += 1
+        let wasVisible = isVisible && alphaValue > 0.99
+        if !wasVisible || !detached {
+            let (f, ax) = targetFrame()
+            programmatic += 1; setFrame(f, display: false); programmatic -= 1
+            if let ax { container.arrowX = ax }
+        }
+        if !isVisible || alphaValue < 0.99 {
+            alphaValue = 0
+            orderFrontRegardless()
+            animateIn()
+        } else {
+            orderFrontRegardless()
+        }
+        makeKey()
+        startIdleTimer()
+        model.focusTick += 1
+        model.onReplyReady?(false)
+    }
+
+    func toggle() { isVisible ? hide() : present() }
+
+    func hide() {
+        guard isVisible else { return }
+        hideToken += 1
+        let tok = hideToken
+        Dictation.shared.stop()
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.12
+            animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            guard let self, tok == self.hideToken else { return }
+            self.orderOut(nil)
+            self.alphaValue = 1
+        })
+    }
+
+    override func orderOut(_ sender: Any?) {
+        Dictation.shared.stop()
+        idleTimer?.invalidate(); idleTimer = nil
+        stopPeekTimer(); peeking = false
+        if tabWin.isVisible { tabWin.orderOut(nil); tucked = false }
+        super.orderOut(sender)
+    }
+
+    private func orderOutRaw() { super.orderOut(nil) }
+
+    /// Scale/fade in from the arrow tip (anchored) or from the center (detached).
+    private func animateIn() {
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            animator().alphaValue = 1
+        }
+        guard !reduceMotion, let layer = container.layer else { return }
+        container.layoutSubtreeIfNeeded()
+        let b = container.bounds
+        let p = detached ? CGPoint(x: b.midX, y: b.midY) : CGPoint(x: container.arrowX, y: b.height)
+        let c = CGPoint(x: b.midX, y: b.midY)
+        let s: CGFloat = 0.9
+        var t = CATransform3DMakeTranslation(p.x - c.x, p.y - c.y, 0)
+        t = CATransform3DScale(t, s, s, 1)
+        t = CATransform3DTranslate(t, -(p.x - c.x), -(p.y - c.y), 0)
+        let a = CABasicAnimation(keyPath: "transform")
+        a.fromValue = NSValue(caTransform3D: t)
+        a.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+        a.duration = 0.26
+        a.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1.0)
+        layer.add(a, forKey: "popIn")
+    }
+
+    // Esc: collapse, or hide when already collapsed.
+    override func cancelOperation(_ sender: Any?) {
+        if model.sidebarOpen { model.sidebarOpen = false; return }
+        model.isExpanded ? model.setExpanded(false) : hide()
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        switch (flags, event.charactersIgnoringModifiers) {
+        case (.command, "d"): model.dictationTick += 1; return true
+        case (.command, "k"): model.focusTick += 1; return true
+        case (.command, "."): model.stop(); return true
+        case (.command, "n"): model.newChatInCurrentProject(); return true
+        case ([.command, .shift], "e"): model.setExpanded(!model.isExpanded); return true
+        default: return super.performKeyEquivalent(with: event)
+        }
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        lastActivity = Date()
+        switch event.type {
+        case .leftMouseDown:
+            // Double-click on the bare header / top strip reattaches a detached panel.
+            if detached, event.clickCount == 2 {
+                let p = event.locationInWindow
+                let fromTop = frame.height - p.y
+                let inHeader = expanded ? (fromTop < 36 && p.x > 44 && p.x < frame.width - 80) : fromTop < 10
+                if inHeader { reattach(); return }
+            }
+            if !springAlphaDriven { cancelSpring() }
+            if peeking { notePeekInteraction("mouseDown") }
+            pendingDrag = isDragArea(event) ? (NSEvent.mouseLocation, event.timestamp) : nil
+        case .leftMouseDragged:
+            if dragActive { dragMove(to: NSEvent.mouseLocation, at: event.timestamp); return }
+            if let pd = pendingDrag {
+                let p = NSEvent.mouseLocation
+                if hypot(p.x - pd.p.x, p.y - pd.p.y) >= 2 {
+                    dragBegin(at: pd.p, t: pd.t)
+                    dragMove(to: p, at: event.timestamp)
+                    return
+                }
+            }
+        case .leftMouseUp:
+            pendingDrag = nil
+            if dragActive { dragEnd(at: event.timestamp); return }
+        case .keyDown:
+            if peeking { notePeekInteraction("keyDown") }
+        default: break
+        }
+        super.sendEvent(event)
+    }
+
+    /// Mouse-down landed on empty window background (what `isMovableByWindowBackground` used to decide).
+    private func isDragArea(_ event: NSEvent) -> Bool {
+        guard let root = contentView?.superview else { return false }
+        let hit = root.hitTest(event.locationInWindow)
+        let ok = hit?.mouseDownCanMoveWindow ?? false
+        testLog?("TEST_HIT view=\(hit.map { String(describing: type(of: $0)) } ?? "nil") canMove=\(ok)")
+        return ok
+    }
+
+    // MARK: Spring driver
+
+    /// Drives the window frame (and optionally alpha) with a damped spring solved in closed form at
+    /// ~120Hz, carrying over an initial velocity (pt/s). Reduce Motion: frame jumps, alpha fades 0.15s.
+    private func springFrame(to target: NSRect, velocity: NSRect = .zero, response: Double = 0.3, damping: Double = 0.86,
+                             alphaTo: CGFloat? = nil, alphaDuration: Double = 0.18, completion: (() -> Void)? = nil) {
+        cancelSpring()
+        let reduce = reduceMotion
+        let from = reduce ? target : frame
+        let startT = CACurrentMediaTime()
+        let alpha0 = alphaValue
+        let w = 2 * Double.pi / response
+        let z = min(damping, 0.98)
+        let wd = w * (1 - z * z).squareRoot()
+        let e0 = [from.minX - target.minX, from.minY - target.minY, from.width - target.width, from.height - target.height].map(Double.init)
+        let v0 = reduce ? [0, 0, 0, 0] : [velocity.minX, velocity.minY, velocity.width, velocity.height].map(Double.init)
+        let aDur = reduce ? 0.15 : alphaDuration
+        programmatic += 1; springHoldsProgrammatic = true
+        springAlphaDriven = alphaTo != nil
+        var first = true
+        func finish(_ me: FloatingPanel) {
+            me.springTimer?.invalidate(); me.springTimer = nil
+            me.springAlphaDriven = false
+            if me.springHoldsProgrammatic { me.springHoldsProgrammatic = false; me.programmatic -= 1 }
+            if me.frame != target { me.setFrame(target, display: true) }
+            if let a = alphaTo { me.alphaValue = a }
+            me.testLog?("TEST_SNAP end +\(Int((CACurrentMediaTime() - me.releaseT) * 1000))ms dur=\(Int((CACurrentMediaTime() - startT) * 1000))ms final=\(NSStringFromRect(me.frame))")
+            completion?()
+        }
+        let tick: (FloatingPanel) -> Void = { me in
+            let t = CACurrentMediaTime() - startT
+            var cur = [Double](repeating: 0, count: 4), settled = true
+            let ex = exp(-z * w * t), c = cos(wd * t), sn = sin(wd * t)
+            for i in 0..<4 {
+                let a = e0[i], b = (v0[i] + z * w * a) / wd
+                let x = ex * (a * c + b * sn)
+                let v = ex * (-z * w * (a * c + b * sn) + wd * (-a * sn + b * c))
+                cur[i] = x
+                if abs(x) > 0.5 || abs(v) > 20 { settled = false }
+            }
+            var alphaDone = true
+            if let at = alphaTo {
+                let k = min(1, t / aDur); let e = 1 - pow(1 - k, 3)
+                me.alphaValue = alpha0 + (at - alpha0) * CGFloat(e)
+                alphaDone = k >= 1
+            }
+            if (settled && alphaDone) || t > 1.2 { finish(me); return }
+            let f = NSRect(x: target.minX + cur[0], y: target.minY + cur[1],
+                           width: max(1, target.width + cur[2]), height: max(1, target.height + cur[3]))
+            me.setFrame(f, display: true)
+            if first {
+                first = false
+                me.testLog?("TEST_SNAP start +\(String(format: "%.1f", (CACurrentMediaTime() - me.releaseT) * 1000))ms")
+            }
+        }
+        tick(self)  // first frame in the same run-loop pass as the trigger
+        guard springHoldsProgrammatic else { return }
+        let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { if let self { tick(self) } }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        springTimer = timer
+    }
+
+    private func cancelSpring() {
+        guard springTimer != nil || springHoldsProgrammatic else { return }
+        springTimer?.invalidate(); springTimer = nil
+        springAlphaDriven = false
+        if springHoldsProgrammatic { springHoldsProgrammatic = false; programmatic -= 1 }
+    }
+
+    // MARK: Geometry
+
+    private var contentHeight: CGFloat { frame.height - inset }
+
+    private func applyLimits() {
+        minSize = NSSize(width: 340, height: (expanded ? 280 : barH) + inset)
+        maxSize = NSSize(width: 10000, height: expanded ? 10000 : barH + inset)
+    }
+
+    private func screenFor(_ r: NSRect) -> NSScreen? {
+        NSScreen.screens.max { a, b in
+            let ia = a.frame.intersection(r), ib = b.frame.intersection(r)
+            return ia.width * ia.height < ib.width * ib.height
+        }.flatMap { $0.frame.intersects(r) ? $0 : nil } ?? NSScreen.main
+    }
+
+    private func updateArrow() {
+        if let a = anchorProvider?() { container.arrowX = min(max(a.midX - frame.minX, 24), frame.width - 24) }
+        else { container.arrowX = frame.width / 2 }
+    }
+
+    /// Anchored frame under the status item (arrow tip a few pt below the menu bar).
+    private func anchoredFrame(contentH: CGFloat, width: CGFloat) -> (NSRect, CGFloat) {
+        let a = anchorProvider?()
+        let screen = a.flatMap { r in NSScreen.screens.first { $0.frame.intersects(r) } } ?? NSScreen.main
+        let vis = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let cx = a?.midX ?? vis.midX
+        var x = cx - width / 2
+        x = min(max(x, vis.minX + 8), vis.maxX - width - 8)
+        let topY = (a.map { min($0.minY, vis.maxY) } ?? vis.maxY) - 4
+        let h = min(contentH, vis.height - 16 - Self.arrowH) + Self.arrowH
+        let y = max(vis.minY, topY - h)
+        return (NSRect(x: x, y: y, width: width, height: h), min(max(cx - x, 24), width - 24))
+    }
+
+    /// Frame for a detached panel (restored position, clamped/snapped to the side it was tucked to).
+    private func detachedFrame(contentH: CGFloat, width: CGFloat) -> NSRect {
+        var tl = NSPoint(x: frame.minX, y: frame.maxY - (inset > 0 ? inset : 0))
+        if let s = defaults.string(forKey: "panel.v3.detTopLeft") { tl = NSPointFromString(s) }
+        let probe = NSRect(x: tl.x, y: tl.y - contentH, width: width, height: contentH)
+        let vis = (screenFor(probe) ?? NSScreen.main)?.visibleFrame ?? .zero
+        let h = min(contentH, vis.height - 16)
+        var x = tl.x
+        if let side { x = side == .left ? vis.minX + Self.snapMargin : vis.maxX - width - Self.snapMargin }
+        x = min(max(x, vis.minX), vis.maxX - width)
+        let y = min(max(tl.y - h, vis.minY), vis.maxY - h)
+        return NSRect(x: x, y: y, width: width, height: h)
+    }
+
+    private func targetFrame() -> (NSRect, CGFloat?) {
+        let ch = expanded ? fullHeight : barH
+        if detached {
+            inset = 0; container.inset = 0; container.arrow.alphaValue = 0
+            return (detachedFrame(contentH: ch, width: frame.width), nil)
+        }
+        inset = Self.arrowH; container.inset = Self.arrowH; container.arrow.alphaValue = 1
+        let (f, ax) = anchoredFrame(contentH: ch, width: frame.width)
+        return (f, ax)
+    }
+
+    private func animate(to f: NSRect, duration: TimeInterval = 0.28, spring: Bool = false, completion: (() -> Void)? = nil) {
+        programmatic += 1
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = reduceMotion ? 0 : duration
+            ctx.timingFunction = spring ? CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1.15) : CAMediaTimingFunction(name: .easeInEaseOut)
+            animator().setFrame(f, display: true)
+        }, completionHandler: { [weak self] in
+            self?.programmatic -= 1
+            completion?()
+        })
+    }
+
+    private func setExpanded(_ on: Bool) {
+        guard on != expanded else { return }
+        if expanded { fullHeight = max(280, contentHeight) }
+        expanded = on
+        defaults.set(on, forKey: "panel.expanded")
+        var f = frame
+        let vis = (screenFor(frame) ?? NSScreen.main)?.visibleFrame
+        let ch = on ? min(fullHeight, (vis?.height ?? 900) - 16 - inset) : barH
+        f.size.height = ch + inset
+        f.origin.y = frame.maxY - f.size.height  // top edge pinned
+        if let vis, f.origin.y < vis.minY { f.origin.y = vis.minY }
+        minSize = NSSize(width: 340, height: Self.barHeight)  // loosen during animation
+        maxSize = NSSize(width: 10000, height: 10000)
+        animating = true
+        animate(to: f) { [weak self] in
+            self?.animating = false
+            self?.applyLimits()
+            self?.save()
+        }
+    }
+
+    /// Bar mode grows/shrinks with the input field; top edge stays pinned.
+    private func setBarHeight(_ h: CGFloat) {
+        let nh = max(Self.barHeight, ceil(h))
+        guard abs(nh - barH) >= 1 else { return }
+        barH = nh
+        guard !expanded, !animating else { applyLimits(); return }
+        var f = frame
+        let vis = (screenFor(frame) ?? NSScreen.main)?.visibleFrame
+        f.size.height = min(nh, (vis?.height ?? 800) - 20) + inset
+        f.origin.y = frame.maxY - f.size.height
+        if let vis, f.origin.y < vis.minY { f.origin.y = vis.minY }
+        minSize = NSSize(width: 340, height: Self.barHeight)
+        maxSize = NSSize(width: 10000, height: 10000)
+        animToken += 1
+        let tok = animToken
+        animate(to: f, duration: 0.18) { [weak self] in
+            guard let self, tok == self.animToken else { return }
+            self.applyLimits()
+        }
+    }
+
+    private func save() {
+        guard !animating else { return }
+        if expanded { fullHeight = contentHeight }
+        defaults.set(frame.width, forKey: "panel.v2.width")
+        defaults.set(fullHeight, forKey: "panel.v2.fullHeight")
+        saveDetached()
+    }
+
+    private func saveDetached() {
+        defaults.set(detached, forKey: "panel.v3.detached")
+        guard detached, inset == 0, !tucked else { return }
+        defaults.set(NSStringFromPoint(NSPoint(x: frame.minX, y: frame.maxY)), forKey: "panel.v3.detTopLeft")
+        defaults.set(side?.rawValue ?? "", forKey: "panel.v3.edge")
+    }
+
+    // MARK: Detach / snap / reattach
+
+    // MARK: Drag (handled here so velocity comes from raw event positions)
+
+    private func dragBegin(at p: NSPoint, t: CFTimeInterval) {
+        cancelSpring()
+        dragActive = true
+        dragGrab = NSPoint(x: p.x - frame.minX, y: p.y - frame.minY)
+        dragSamples = [(t, p)]
+        dragOver = nil
+        pendingDrag = nil
+    }
+
+    private func dragMove(to p: NSPoint, at t: CFTimeInterval) {
+        dragSamples.append((t, p))
+        if dragSamples.count > 40 { dragSamples.removeFirst() }
+        var o = NSPoint(x: p.x - dragGrab.x, y: p.y - dragGrab.y)
+        if !detached {
+            let (af, _) = anchoredFrame(contentH: contentHeight, width: frame.width)
+            if hypot(o.x - af.minX, o.y + frame.height - af.maxY) > Self.detachDistance { beginDetach() }
+        }
+        var over: (Side, CGFloat)?
+        if detached {
+            side = nil
+            let w = frame.width
+            let vis = (NSScreen.screens.first { $0.frame.contains(p) } ?? screenFor(frame) ?? NSScreen.main)?.visibleFrame ?? .zero
+            if o.x < vis.minX { let d = vis.minX - o.x; o.x = vis.minX - d * Self.rubberBand; over = (.left, d) }
+            else if o.x + w > vis.maxX { let d = o.x + w - vis.maxX; o.x = vis.maxX - w + d * Self.rubberBand; over = (.right, d) }
+        }
+        dragOver = over.map { ($0.0, $0.1) }
+        programmatic += 1
+        setFrame(NSRect(origin: o, size: frame.size), display: true)
+        programmatic -= 1
+        if !detached { updateArrow() }
+        updateTuckHint()
+    }
+
+    /// Fades the tab preview in while the panel is pushed far enough past an edge to tuck on release.
+    private func updateTuckHint() {
+        guard let o = dragOver, o.amount > 8 else { hideTuckHint(); return }
+        let vis = (screenFor(frame) ?? NSScreen.main)?.visibleFrame ?? frame
+        placeTab(side: o.side, vis: vis, midY: frame.midY)
+        if !tabWin.isVisible { tabWin.alphaValue = 0; tabWin.orderFrontRegardless() }
+        tabWin.alphaValue = min(1, (o.amount - 8) / (Self.pushTuckDistance - 8)) * 0.95
+    }
+
+    private func hideTuckHint() {
+        guard !tucked, tabWin.isVisible else { return }
+        let tok = tabToken
+        NSAnimationContext.runAnimationGroup({ ctx in ctx.duration = 0.15; tabWin.animator().alphaValue = 0 },
+                                             completionHandler: { [weak self] in
+            guard let self, tok == self.tabToken, !self.tucked, !self.peeking else { return }
+            self.tabWin.orderOut(nil)
+        })
+    }
+
+    private func placeTab(side: Side, vis: NSRect, midY: CGFloat) {
+        let ts = TabPanel.size
+        let ty = min(max(midY - ts.height / 2, vis.minY + 4), vis.maxY - ts.height - 4)
+        tabWin.setSide(side)
+        tabWin.setFrame(NSRect(x: side == .left ? vis.minX : vis.maxX - ts.width, y: ty, width: ts.width, height: ts.height), display: true)
+    }
+
+    /// Mouse released after a drag: measure velocity over the last ~80ms, then tuck or snap right away.
+    private func dragEnd(at t: CFTimeInterval, via: String = "mouseUp") {
+        releaseT = CACurrentMediaTime()
+        dragActive = false
+        pendingDrag = nil
+        var v = CGVector.zero
+        let recent = dragSamples.filter { t - $0.t <= 0.08 }
+        if let f = recent.first, let l = recent.last, l.t > f.t, t - l.t < 0.06 {
+            let dt = max(l.t - f.t, 0.008)
+            v = CGVector(dx: (l.p.x - f.p.x) / dt, dy: (l.p.y - f.p.y) / dt)
+        }
+        let over = dragOver
+        dragOver = nil
+        testLog?("TEST_SNAP release via=\(via) n=\(dragSamples.count) v=(\(Int(v.dx)),\(Int(v.dy))) over=\(over.map { "\($0.side.rawValue):\(Int($0.amount))" } ?? "none") frame=\(NSStringFromRect(frame))")
+        dragSamples = []
+        guard detached else {
+            hideTuckHint()
+            let (af, ax) = anchoredFrame(contentH: contentHeight, width: frame.width)
+            container.arrowX = ax
+            springFrame(to: af, velocity: NSRect(x: v.dx, y: v.dy, width: 0, height: 0)) { [weak self] in self?.save() }
+            return
+        }
+        // Push-to-tuck: pushed well past the edge, or flicked horizontally toward it from the edge zone.
+        let vis = (screenFor(frame) ?? NSScreen.main)?.visibleFrame ?? frame
+        var tuckSide: Side?
+        var reason = ""
+        let projY = frame.offsetBy(dx: 0, dy: v.dy * 0.18)
+        let nearVert = vis.maxY - projY.maxY < Self.snapDistance || projY.minY - vis.minY < Self.snapDistance
+        let cornerBound = nearVert && abs(v.dy) > 600 && abs(v.dy) > 0.6 * abs(v.dx)   // diagonal flick into a corner
+        if let o = over, o.amount > Self.pushTuckDistance, !cornerBound { tuckSide = o.side; reason = "push over=\(Int(o.amount))" }
+        else if abs(v.dx) > Self.flickTuckSpeed, abs(v.dx) > 1.5 * abs(v.dy) {
+            let toward: Side = v.dx < 0 ? .left : .right
+            let gap = toward == .left ? frame.minX - vis.minX : vis.maxX - frame.maxX
+            if gap < Self.snapDistance { tuckSide = toward; reason = "flick vx=\(Int(v.dx)) gap=\(Int(gap))" }
+        }
+        if let ts = tuckSide {
+            testLog?("TEST_TUCK decision=tuck side=\(ts.rawValue) reason=\(reason)")
+            tuckFromDrag(side: ts, vis: vis, velocity: v)
+        } else {
+            testLog?("TEST_TUCK decision=snap v=(\(Int(v.dx)),\(Int(v.dy))) over=\(Int(over?.amount ?? 0))")
+            hideTuckHint()
+            finishDrag(velocity: v)
+        }
+    }
+
+    /// Settle the geometry at the edge (so untuck restores there), then spring straight off-screen.
+    private func tuckFromDrag(side newSide: Side, vis: NSRect, velocity: CGVector) {
+        var r = frame
+        if inset > 0 { r.size.height -= inset; inset = 0; container.inset = 0 }
+        container.arrow.alphaValue = 0
+        applyLimits()
+        var home = r
+        home.origin.x = newSide == .left ? vis.minX + Self.snapMargin : vis.maxX - r.width - Self.snapMargin
+        home.origin.y = min(max(r.minY, vis.minY + Self.snapMargin), vis.maxY - r.height - Self.snapMargin)
+        side = newSide
+        defaults.set(true, forKey: "panel.v3.detached")
+        defaults.set(NSStringFromPoint(NSPoint(x: home.minX, y: home.maxY)), forKey: "panel.v3.detTopLeft")
+        defaults.set(newSide.rawValue, forKey: "panel.v3.edge")
+        programmatic += 1; setFrame(r, display: false); programmatic -= 1
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+        tuck(home: home, velocity: velocity, reason: "drag")
+    }
+
+    private func beginDetach() {
+        detached = true
+        model.panelDetached = true
+        defaults.set(true, forKey: "panel.v3.detached")
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.15
+            container.arrow.animator().alphaValue = 0
+        }
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+    }
+
+    /// Drag ended: drop the arrow strip, project the release with its velocity, then spring to the
+    /// edge/corner nearest the projected point (if within snap range).
+    private func finishDrag(velocity: CGVector = .zero) {
+        guard detached else { return }
+        var r = frame
+        if inset > 0 { r.size.height -= inset; inset = 0; container.inset = 0
+            programmatic += 1; setFrame(r, display: true); programmatic -= 1 }
+        container.arrow.alphaValue = 0
+        applyLimits()
+        let proj = r.offsetBy(dx: velocity.dx * 0.18, dy: velocity.dy * 0.18)
+        let vis = (screenFor(proj) ?? screenFor(r) ?? NSScreen.main)?.visibleFrame ?? r
+        var t = r
+        var vel = velocity
+        var newSide: Side?
+        let m = Self.snapMargin
+        let dl = proj.minX - vis.minX, dr = vis.maxX - proj.maxX, dt = vis.maxY - proj.maxY, db = proj.minY - vis.minY
+        if min(dl, dr) < Self.snapDistance {
+            if dl <= dr { t.origin.x = vis.minX + m; newSide = .left } else { t.origin.x = vis.maxX - r.width - m; newSide = .right }
+        } else { vel.dx = 0 }
+        if min(dt, db) < Self.snapDistance {
+            if dt <= db { t.origin.y = vis.maxY - r.height - m } else { t.origin.y = vis.minY + m }
+        } else { vel.dy = 0 }
+        side = newSide
+        lastActivity = Date()
+        if t != r {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+            springFrame(to: t, velocity: NSRect(x: vel.dx, y: vel.dy, width: 0, height: 0)) { [weak self] in self?.saveDetached(); self?.invalidateShadow() }
+        } else { saveDetached() }
+    }
+
+    func reattach() {
+        guard detached else { return }
+        dragActive = false
+        detached = false; side = nil
+        defaults.set(false, forKey: "panel.v3.detached")
+        model.panelDetached = false
+        if tucked { tabWin.orderOut(nil); tucked = false }
+        // Grow the frame upward by the arrow strip first (content stays put), then glide to the icon.
+        if inset == 0 {
+            var r = frame; r.size.height += Self.arrowH; inset = Self.arrowH
+            programmatic += 1; setFrame(r, display: false); programmatic -= 1
+        }
+        container.inset = Self.arrowH
+        applyLimits()
+        let (f, ax) = anchoredFrame(contentH: contentHeight, width: frame.width)
+        container.arrowX = ax
+        guard isVisible else { setFrame(f, display: false); container.arrow.alphaValue = 1; return }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.25
+            container.arrow.animator().alphaValue = 1
+        }
+        springFrame(to: f) { [weak self] in self?.save() }
+    }
+
+    // MARK: Tuck
+
+    /// Something is open that must keep the panel on screen (menu/popover, dictation, streaming, a draft).
+    private var holdsOpen: Bool {
+        model.isSending || model.hasDraft || model.usagePopover || Dictation.shared.isActive
+            || NSApp.windows.contains { w in
+                guard w.isVisible, w !== self, w !== tabWin else { return false }
+                let n = String(describing: type(of: w))
+                return n.contains("Popover") || n.contains("Menu")
+            }
+    }
+
+    private var canTuck: Bool {
+        detached && side != nil && !tucked && isVisible && inset == 0 && !holdsOpen
+            && !inLiveResize && !dragActive && NSEvent.pressedMouseButtons & 1 == 0
+    }
+
+    private func startIdleTimer() {
+        lastActivity = Date()
+        idleTimer?.invalidate()
+        idleTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.peeking else { return }
+                if self.frame.contains(NSEvent.mouseLocation) || self.holdsOpen { self.lastActivity = Date() }
+                if self.canTuck, Date().timeIntervalSince(self.lastActivity) >= (self.shortIdle ? 4 : 8) { self.tuck() }
+            }
+        }
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        Dictation.shared.stop()
+        guard detached, side != nil, !tucked, !peeking else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self, !self.isKeyWindow, NSApp.keyWindow == nil, !self.frame.contains(NSEvent.mouseLocation), self.canTuck else { return }
+            self.tuck()
+        }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        if peeking { notePeekInteraction("focus") }
+    }
+
+    func tuck(home homeOverride: NSRect? = nil, velocity: CGVector = .zero, reason: String = "idle") {
+        guard let side, detached, !tucked, isVisible else { return }
+        tucked = true
+        peeking = false; stopPeekTimer()
+        idleTimer?.invalidate(); idleTimer = nil
+        Dictation.shared.stop()
+        tabToken += 1
+        let vis = (screenFor(frame) ?? NSScreen.main)?.visibleFrame ?? frame
+        let home = homeOverride ?? frame
+        var off = home
+        off.origin.x = side == .left ? vis.minX - home.width : vis.maxX
+        placeTab(side: side, vis: vis, midY: home.midY)
+        if !tabWin.isVisible { tabWin.alphaValue = 0; tabWin.orderFrontRegardless() }
+        NSAnimationContext.runAnimationGroup { ctx in ctx.duration = 0.25; tabWin.animator().alphaValue = 1 }
+        releaseT = CACurrentMediaTime()
+        testLog?("TEST_TUCK start reason=\(reason) side=\(side.rawValue) v=\(Int(velocity.dx)) from=\(NSStringFromRect(frame))")
+        springFrame(to: off, velocity: NSRect(x: velocity.dx, y: 0, width: 0, height: 0), response: 0.3, damping: 0.98, alphaTo: 0, alphaDuration: 0.2) { [weak self] in
+            guard let self else { return }
+            if self.tucked { self.orderOutRaw() }
+            self.programmatic += 1; self.setFrame(home, display: false); self.programmatic -= 1
+            self.alphaValue = 1
+            self.testLog?("TEST_TUCK done reason=\(reason) +\(Int((CACurrentMediaTime() - self.releaseT) * 1000))ms tabVisible=\(self.tabWin.isVisible)")
+        }
+    }
+
+    /// `peek`: hover-opened, no focus; re-tucks when the mouse leaves unless the user interacts.
+    func untuck(peek: Bool = false) {
+        guard tucked, let side else { tucked = false; tabWin.orderOut(nil); return }
+        tucked = false
+        tabToken += 1
+        let tok = tabToken
+        let home = detachedFrame(contentH: contentHeight, width: frame.width)
+        var off = home
+        let vis = (screenFor(home) ?? NSScreen.main)?.visibleFrame ?? home
+        off.origin.x = side == .left ? vis.minX - home.width : vis.maxX
+        releaseT = CACurrentMediaTime()
+        programmatic += 1
+        setFrame(reduceMotion ? home : off, display: false)
+        programmatic -= 1
+        alphaValue = 0
+        orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.15
+            tabWin.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            guard let self, tok == self.tabToken, !self.tucked else { return }
+            self.tabWin.orderOut(nil)
+        })
+        springFrame(to: home, response: 0.3, damping: 0.88, alphaTo: 1, alphaDuration: 0.15) { [weak self] in
+            self?.invalidateShadow()
+        }
+        tabWin.setBadge(false); model.onReplyReady?(false)
+        testLog?("TEST_TUCK untuck peek=\(peek)")
+        if peek {
+            peeking = true; peekExitAt = nil; peekStart = CACurrentMediaTime()
+            idleTimer?.invalidate(); idleTimer = nil
+            startPeekTimer()
+        } else {
+            peeking = false; shortIdle = false; stopPeekTimer()
+            makeKey()
+            startIdleTimer()
+            model.focusTick += 1
+        }
+    }
+
+    // MARK: Peek
+
+    private func startPeekTimer() {
+        peekTimer?.invalidate()
+        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.peekTick() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        peekTimer = t
+    }
+
+    private func stopPeekTimer() { peekTimer?.invalidate(); peekTimer = nil; peekExitAt = nil }
+
+    private func peekTick() {
+        guard peeking, !tucked else { stopPeekTimer(); return }
+        if model.hasDraft || model.isSending { promotePeek("draft/sending"); return }
+        let m = debugMouse ?? NSEvent.mouseLocation
+        let region = frame.union(tabWin.frame).insetBy(dx: -3, dy: -3)
+        let now = CACurrentMediaTime()
+        if region.contains(m) || holdsOpen {
+            if peekExitAt != nil { testLog?("TEST_TUCK peek re-enter") }
+            peekExitAt = nil
+        } else if let t0 = peekExitAt {
+            if now - t0 >= 0.4 {
+                testLog?("TEST_TUCK peek retuck +\(Int((now - t0) * 1000))ms after leave, +\(Int((now - peekStart) * 1000))ms after peek start")
+                tuck(reason: "peek-leave")
+            }
+        } else {
+            peekExitAt = now
+            testLog?("TEST_TUCK peek leave")
+        }
+    }
+
+    /// The user clicked / typed / focused while peeking: it is a normal open panel from now on.
+    private func notePeekInteraction(_ why: String) { promotePeek(why) }
+
+    private func promotePeek(_ why: String) {
+        guard peeking else { return }
+        peeking = false; shortIdle = true
+        stopPeekTimer()
+        testLog?("TEST_TUCK peek promoted why=\(why) idle=4s")
+        if !isKeyWindow { makeKey() }
+        startIdleTimer()
+    }
+
+    // MARK: Test hooks
+
+    /// Simulate dropping the panel with its content's top-left at (x, y) (screen coords), as after a drag.
+    func debugDrop(topLeft: NSPoint) {
+        if !isVisible { present() }
+        if tucked { untuck() }
+        if !detached { beginDetach() }
+        let h = contentHeight
+        programmatic += 1
+        setFrame(NSRect(x: topLeft.x, y: topLeft.y - h - inset, width: frame.width, height: h + inset), display: true)
+        programmatic -= 1
+        releaseT = CACurrentMediaTime()
+        finishDrag()
+    }
+
+    /// Simulate a release at `topLeft` with the given velocity (pt/s): same path as a real mouse-up.
+    func debugFling(topLeft: NSPoint, velocity: CGVector) {
+        if !isVisible { present() }
+        if tucked { untuck() }
+        cancelSpring()
+        if !detached { beginDetach() }
+        let h = contentHeight
+        programmatic += 1
+        setFrame(NSRect(x: topLeft.x, y: topLeft.y - h - inset, width: frame.width, height: h + inset), display: true)
+        programmatic -= 1
+        let now = CACurrentMediaTime()
+        dragActive = true
+        dragSamples = [(now - 0.06, NSPoint(x: frame.origin.x - velocity.dx * 0.06, y: frame.origin.y - velocity.dy * 0.06)), (now - 0.002, frame.origin)]
+        dragOver = nil
+        dragEnd(at: now)
+    }
+
+    /// Replay a mouse path through the real drag code. Points are screen coords with times in ms.
+    /// The first point should be inside the panel (it becomes the grab point).
+    func debugDragSim(_ pts: [(x: Double, y: Double, t: Double)]) {
+        guard let f = pts.first, pts.count >= 2 else { return }
+        if !isVisible { present() }
+        if tucked { untuck() }
+        testLog?("TEST_DRAG begin n=\(pts.count) frame=\(NSStringFromRect(frame))")
+        dragBegin(at: NSPoint(x: f.x, y: f.y), t: f.t / 1000)
+        for p in pts.dropFirst() { dragMove(to: NSPoint(x: p.x, y: p.y), at: p.t / 1000) }
+        let l = pts.last!
+        testLog?("TEST_DRAG end frame=\(NSStringFromRect(frame)) over=\(dragOver.map { "\($0.side.rawValue):\(Int($0.amount))" } ?? "none") tabAlpha=\(String(format: "%.2f", tabWin.isVisible ? tabWin.alphaValue : 0))")
+        dragEnd(at: l.t / 1000, via: "sim")
+    }
+
+    func debugHoverTab() {
+        guard tucked else { testLog?("TEST_TUCK hoverTab ignored (not tucked)"); return }
+        debugMouse = NSPoint(x: tabWin.frame.midX, y: tabWin.frame.midY)
+        untuck(peek: true)
+    }
+    func debugTabHover(_ on: Bool) { tabWin.hoverLook(on) }
+    /// Hit-test probe: window-relative offsets from the top-left of the panel.
+    func debugProbe(dx: CGFloat, dy: CGFloat) {
+        guard let root = contentView?.superview else { return }
+        let hit = root.hitTest(NSPoint(x: dx, y: frame.height - dy))
+        testLog?("TEST_HIT probe dx=\(Int(dx)) dy=\(Int(dy)) view=\(hit.map { String(describing: type(of: $0)) } ?? "nil") canMove=\(hit?.mouseDownCanMoveWindow ?? false)")
+    }
+    func debugClickTab() { debugMouse = nil; untuck() }
+    func debugMouseAway() { debugMouse = NSPoint(x: frame.midX, y: frame.minY - 2000) }
+    func debugMouseInside() { debugMouse = NSPoint(x: frame.midX, y: frame.midY) }
+    func debugClickPanel() { notePeekInteraction("test click") }
+    var debugState: String { "peeking=\(peeking) tucked=\(tucked) shortIdle=\(shortIdle) frame=\(NSStringFromRect(frame)) tabVisible=\(tabWin.isVisible)" }
+
+    // MARK: Window delegate
+
+    func windowDidResize(_ notification: Notification) {
+        if !detached { updateArrow() }
+        if !animating, programmatic == 0 { save() }
+        invalidateShadow()
+    }
+}
