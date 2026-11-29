@@ -220,7 +220,7 @@ private final class TabPanel: NSPanel {
 
 /// Floating, non-activating vibrancy panel with an animated bar <-> full mode switch.
 /// Anchored to the menu-bar icon by default (with an arrow); can be dragged away (detach), snaps to
-/// screen edges, and tucks into a slim tab when snapped to the left/right edge and idle.
+/// screen edges, and tucks into a slim tab only when the user pushes it into a left/right edge.
 final class FloatingPanel: NSPanel, NSWindowDelegate {
     enum Side: String { case left, right }
     static let barHeight: CGFloat = 68
@@ -258,7 +258,6 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
     private var peekTimer: Timer?
     private var peekExitAt: CFTimeInterval?
     private var peekStart: CFTimeInterval = 0
-    private var shortIdle = false
     private var tabToken = 0
     /// Test override for the mouse position used by the peek logic (nil = the real mouse).
     var debugMouse: NSPoint?
@@ -268,8 +267,6 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
     private var springTimer: Timer?
     private var springHoldsProgrammatic = false
     private var springAlphaDriven = false
-    private var idleTimer: Timer?
-    private var lastActivity = Date()
     private var hideToken = 0
     private let tabWin = TabPanel()
     private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
@@ -374,7 +371,6 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
             orderFrontRegardless()
         }
         makeKey()
-        startIdleTimer()
         model.focusTick += 1
         model.onReplyReady?(false)
     }
@@ -432,7 +428,6 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
 
     override func orderOut(_ sender: Any?) {
         Dictation.shared.stop()
-        idleTimer?.invalidate(); idleTimer = nil
         stopPeekTimer(); peeking = false
         if tabWin.isVisible { tabWin.orderOut(nil); tucked = false }
         super.orderOut(sender)
@@ -482,7 +477,6 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
     }
 
     override func sendEvent(_ event: NSEvent) {
-        lastActivity = Date()
         switch event.type {
         case .leftMouseDown:
             // Double-click on the bare header / top strip reattaches a detached panel.
@@ -884,7 +878,6 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
             if dt <= db { t.origin.y = vis.maxY - r.height - m } else { t.origin.y = vis.minY + m }
         } else { vel.dy = 0 }
         side = newSide
-        lastActivity = Date()
         if t != r {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
             springFrame(to: t, velocity: NSRect(x: vel.dx, y: vel.dy, width: 0, height: 0)) { [weak self] in self?.saveDetached(); self?.invalidateShadow() }
@@ -927,41 +920,18 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
             }
     }
 
-    private var canTuck: Bool {
-        detached && side != nil && !tucked && isVisible && inset == 0 && !holdsOpen
-            && !inLiveResize && !dragActive && NSEvent.pressedMouseButtons & 1 == 0
-    }
-
-    private func startIdleTimer() {
-        lastActivity = Date()
-        idleTimer?.invalidate()
-        idleTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, !self.peeking else { return }
-                if self.frame.contains(NSEvent.mouseLocation) || self.holdsOpen { self.lastActivity = Date() }
-                if self.canTuck, Date().timeIntervalSince(self.lastActivity) >= (self.shortIdle ? 4 : 8) { self.tuck() }
-            }
-        }
-    }
-
     func windowDidResignKey(_ notification: Notification) {
         Dictation.shared.stop()
-        guard detached, side != nil, !tucked, !peeking else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            guard let self, !self.isKeyWindow, NSApp.keyWindow == nil, !self.frame.contains(NSEvent.mouseLocation), self.canTuck else { return }
-            self.tuck()
-        }
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
         if peeking { notePeekInteraction("focus") }
     }
 
-    func tuck(home homeOverride: NSRect? = nil, velocity: CGVector = .zero, reason: String = "idle") {
+    func tuck(home homeOverride: NSRect? = nil, velocity: CGVector = .zero, reason: String = "push") {
         guard let side, detached, !tucked, isVisible else { return }
         tucked = true
         peeking = false; stopPeekTimer()
-        idleTimer?.invalidate(); idleTimer = nil
         Dictation.shared.stop()
         tabToken += 1
         let vis = (screenFor(frame) ?? NSScreen.main)?.visibleFrame ?? frame
@@ -1012,12 +982,10 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
         testLog?("TEST_TUCK untuck peek=\(peek)")
         if peek {
             peeking = true; peekExitAt = nil; peekStart = CACurrentMediaTime()
-            idleTimer?.invalidate(); idleTimer = nil
             startPeekTimer()
         } else {
-            peeking = false; shortIdle = false; stopPeekTimer()
+            peeking = false; stopPeekTimer()
             makeKey()
-            startIdleTimer()
             model.focusTick += 1
         }
     }
@@ -1037,15 +1005,15 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
 
     private func peekTick() {
         guard peeking, !tucked else { stopPeekTimer(); return }
-        if model.hasDraft || model.isSending { promotePeek("draft/sending"); return }
+        if model.hasDraft || model.isSending || holdsOpen { promotePeek("draft/sending/menu"); return }
         let m = debugMouse ?? NSEvent.mouseLocation
         let region = frame.union(tabWin.frame).insetBy(dx: -3, dy: -3)
         let now = CACurrentMediaTime()
-        if region.contains(m) || holdsOpen {
+        if region.contains(m) {
             if peekExitAt != nil { testLog?("TEST_TUCK peek re-enter") }
             peekExitAt = nil
         } else if let t0 = peekExitAt {
-            if now - t0 >= 0.4 {
+            if now - t0 >= 0.1 {
                 testLog?("TEST_TUCK peek retuck +\(Int((now - t0) * 1000))ms after leave, +\(Int((now - peekStart) * 1000))ms after peek start")
                 tuck(reason: "peek-leave")
             }
@@ -1060,11 +1028,10 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
 
     private func promotePeek(_ why: String) {
         guard peeking else { return }
-        peeking = false; shortIdle = true
+        peeking = false
         stopPeekTimer()
-        testLog?("TEST_TUCK peek promoted why=\(why) idle=4s")
+        testLog?("TEST_TUCK peek promoted why=\(why)")
         if !isKeyWindow { makeKey() }
-        startIdleTimer()
     }
 
     // MARK: Test hooks
@@ -1129,7 +1096,7 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
     func debugMouseAway() { debugMouse = NSPoint(x: frame.midX, y: frame.minY - 2000) }
     func debugMouseInside() { debugMouse = NSPoint(x: frame.midX, y: frame.midY) }
     func debugClickPanel() { notePeekInteraction("test click") }
-    var debugState: String { "peeking=\(peeking) tucked=\(tucked) shortIdle=\(shortIdle) frame=\(NSStringFromRect(frame)) tabVisible=\(tabWin.isVisible)" }
+    var debugState: String { "peeking=\(peeking) tucked=\(tucked) frame=\(NSStringFromRect(frame)) tabVisible=\(tabWin.isVisible)" }
 
     // MARK: Window delegate
 
