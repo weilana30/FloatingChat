@@ -627,6 +627,15 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
         case (.command, "k"): model.focusTick += 1; return true
         case (.command, "."): model.stop(); return true
         case (.command, "n"): model.newChatInCurrentProject(); return true
+        case (.command, "v"), (.control, "v"):
+            if model.attachFromPasteboard() { return true }
+            if flags == .control { return NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil) }
+            return super.performKeyEquivalent(with: event)
+        case (.control, "x"):
+            return NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil)
+        case (.control, "c"):
+            // Control-C as Copy (copies the current selection in the focused field / reply web view).
+            return NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
         case ([.command, .shift], "e"): model.setExpanded(!model.isExpanded); return true
         default: return super.performKeyEquivalent(with: event)
         }

@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.shared = self
+        installEditMenu()
         panel = FloatingPanel(model: model)
         panel.anchorProvider = { [weak self] in self?.statusItem?.button?.window?.frame }
         registerHotKey()
@@ -61,6 +62,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }, 1, &spec, nil, nil)
         let id = EventHotKeyID(signature: OSType(0x46434854), id: 1)  // 'FCHT'
         RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey), id, GetApplicationEventTarget(), 0, &hotKeyRef)
+    }
+
+    /// Accessory apps show no menu bar, but key equivalents (⌘C/⌘V/⌘X/⌘A/⌘Z) route through NSApp.mainMenu.
+    private func installEditMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem(); main.addItem(appItem)
+        appItem.submenu = NSMenu()
+        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: ""); main.addItem(editItem)
+        let edit = NSMenu(title: "Edit")
+        func add(_ t: String, _ sel: Selector, _ k: String, _ m: NSEvent.ModifierFlags = .command) {
+            let i = NSMenuItem(title: t, action: sel, keyEquivalent: k)
+            i.keyEquivalentModifierMask = m
+            edit.addItem(i)
+        }
+        add("Undo", Selector(("undo:")), "z")
+        add("Redo", Selector(("redo:")), "z", [.command, .shift])
+        edit.addItem(.separator())
+        add("Cut", #selector(NSText.cut(_:)), "x")
+        add("Copy", #selector(NSText.copy(_:)), "c")
+        add("Paste", #selector(NSText.paste(_:)), "v")
+        add("Select All", #selector(NSText.selectAll(_:)), "a")
+        editItem.submenu = edit
+        NSApp.mainMenu = main
     }
 
     private func buildMenu() -> NSMenu {

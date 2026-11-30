@@ -366,6 +366,25 @@ extension ChatModel {
         focusTick += 1
     }
 
+    /// If the general pasteboard holds files (or an image with no text), attach them and return true;
+    /// otherwise return false so the caller does a normal text paste.
+    @discardableResult
+    func attachFromPasteboard() -> Bool {
+        let pb = NSPasteboard.general
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            addAttachments(urls); return true
+        }
+        guard pb.string(forType: .string) == nil,
+              let img = NSImage(pasteboard: pb), let tiff = img.tiffRepresentation,
+              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return false }
+        let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("FloatingChatPaste", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("Pasted Image \(df.string(from: Date())).png")
+        guard (try? png.write(to: url)) != nil else { return false }
+        addAttachments([url]); return true
+    }
+
     func removeAttachment(_ id: UUID) { attachments.removeAll { $0.id == id } }
 
     func uploadFilesInteractive() {
