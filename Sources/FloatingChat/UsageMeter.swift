@@ -179,24 +179,13 @@ struct UsageCard: View {
     let provider: CLIProvider
     let snapshot: UsageSnapshot?
 
-    private var mood: (String, String) {
-        if let p = snapshot?.percent {
-            switch p { case ..<25: return ("\u{1F60E}", "Plenty of fuel"); case ..<50: return ("\u{1F642}", "Cruising along")
-            case ..<75: return ("\u{1F605}", "Getting there"); case ..<90: return ("\u{1F62C}", "Running warm"); default: return ("\u{1F975}", "Nearly empty") }
-        }
-        switch snapshot?.effectiveStatus { case "rejected": return ("\u{1F6D1}", "Limited"); case "allowed_warning": return ("\u{1F62C}", "Approaching limit")
-        case "allowed": return ("\u{1F642}", "OK"); default: return ("\u{1F914}", "No data yet") }
+    private func statusText(_ s: String?) -> String {
+        switch s { case "rejected": return "Limited"; case "allowed_warning": return "Approaching limit"; case "allowed": return "OK"
+        default: return (s ?? "").replacingOccurrences(of: "_", with: " ").capitalized }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text(mood.0).font(.system(size: 26))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(mood.1).font(.system(size: 13, weight: .semibold))
-                    Text(provider.title + (snapshot?.plan.map { " \u{00B7} " + $0.capitalized } ?? "")).font(.system(size: 11)).foregroundStyle(.secondary)
-                }
-            }
             if let s = snapshot {
                 if s.primary?.usedPercent != nil || s.secondary?.usedPercent != nil {
                     row("5-hour", s.primary, long: false)
@@ -204,10 +193,8 @@ struct UsageCard: View {
                 } else {
                     row("5-hour", s.primary, long: false, statusOnly: s.primary != nil)
                     row("Weekly", s.secondary, long: true, statusOnly: s.secondary != nil)
-                    Text(provider == .claude ? "Exact % not reported by Claude CLI \u{2014} it only flags warnings and limits." : "No usage data yet.")
-                        .font(.system(size: 10)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
                 }
-                Text("as of \(ago(s.updatedAt))").font(.system(size: 10)).foregroundStyle(.tertiary)
+                Text("Updated \(ago(s.updatedAt))").font(.system(size: 10)).foregroundStyle(.tertiary)
             } else {
                 Text("Usage appears after your first message.").font(.system(size: 11)).foregroundStyle(.secondary)
             }
@@ -223,7 +210,7 @@ struct UsageCard: View {
                 HStack {
                     Text(title).font(.system(size: 11, weight: .medium))
                     Spacer()
-                    Text(p.map { "\(Int($0.rounded()))% used" } ?? (w.status ?? snapshot?.effectiveStatus ?? "").replacingOccurrences(of: "_", with: " ")).font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text(p.map { "\(Int($0.rounded()))% used" } ?? statusText(w.status ?? snapshot?.effectiveStatus)).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 Capsule().fill(Color.primary.opacity(0.1)).frame(height: 6)
                     .overlay(alignment: .leading) { GeometryReader { g in Capsule().fill(c.gradient).frame(width: g.size.width * (p ?? 100) / 100) } }
