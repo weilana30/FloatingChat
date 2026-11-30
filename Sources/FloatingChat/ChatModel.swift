@@ -34,7 +34,7 @@ func displayModelName(_ id: String) -> String {
 struct ChatMessage: Identifiable, Equatable, Codable {
     enum Role: String, Codable { case user, assistant, notice, error }
     // Transient fields (imageURL: temp screenshot, isStreaming) are not persisted.
-    enum CodingKeys: String, CodingKey { case id, role, text, showSettingsButton, attachments }
+    enum CodingKeys: String, CodingKey { case id, role, text, showSettingsButton, attachments, thinking, thinkingSeconds }
     let id: UUID
     let role: Role
     var text: String
@@ -43,6 +43,10 @@ struct ChatMessage: Identifiable, Equatable, Codable {
     var showSettingsButton = false
     /// Display names of files attached to a user message (contents are never stored).
     var attachments: [String]?
+    /// Streamed reasoning / thinking text (optional; old chats decode without it).
+    var thinking: String?
+    var thinkingSeconds: Double?
+    var thinkingStart: Date?   // transient
     init(id: UUID = UUID(), role: Role, text: String, imageURL: URL? = nil, isStreaming: Bool = false, showSettingsButton: Bool = false, attachments: [String]? = nil) {
         self.id = id; self.role = role; self.text = text; self.imageURL = imageURL
         self.isStreaming = isStreaming; self.showSettingsButton = showSettingsButton; self.attachments = attachments
@@ -520,7 +524,8 @@ final class ChatModel {
 
     func send(_ text: String) {
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty, !isSending else { return }
+        // An empty prompt is fine when there is screen context or attachments to send.
+        guard !prompt.isEmpty || captureEnabled || !attachments.isEmpty, !isSending else { return }
         Dictation.shared.stop()
         log.info("send: provider=\(self.provider.rawValue, privacy: .public) model=\(self.model, privacy: .public) capture=\(self.captureEnabled) session=\(self.sessionID ?? "none", privacy: .public)")
 
@@ -541,7 +546,7 @@ final class ChatModel {
         let userMsg = ChatMessage(role: .user, text: prompt, attachments: sentAttachments.isEmpty ? nil : sentAttachments.map(\.name))
         messages.append(userMsg)
         if let i = currentIndex, chats[i].title.isEmpty {
-            let one = prompt.replacingOccurrences(of: "\n", with: " ")
+            let one = (prompt.isEmpty ? (sentAttachments.first?.name ?? "Screen") : prompt).replacingOccurrences(of: "\n", with: " ")
             chats[i].title = one.count > 40 ? String(one.prefix(39)).trimmingCharacters(in: .whitespaces) + "\u{2026}" : one
         }
         commit()
@@ -578,6 +583,11 @@ final class ChatModel {
             }
             guard self.activeTurn == turn, !Task.isCancelled else { return }
             var fullPrompt = prompt
+            if prompt.isEmpty {
+                fullPrompt = imageURL != nil
+                    ? "Look at my screen and help with what\u{2019}s shown. If there\u{2019}s a question or task visible, answer or solve it."
+                    : (sentAttachments.isEmpty ? "Look at my screen and help with what\u{2019}s shown." : "Please review the attached file(s).")
+            }
             var extraImages: [URL] = []
             var extraDocs: [URL] = []
             var attachDir: URL?
@@ -624,6 +634,8 @@ final class ChatModel {
                 log.info("cli session: \(s, privacy: .public)")
             case .textDelta(let d):
                 self.appendDelta(d, to: assistantID)
+            case .thinkingDelta(let d):
+                self.appendThinking(d, to: assistantID)
             case .usage(let u):
                 self.usage.apply(u, for: providerAtStart)
             case .done:
@@ -681,7 +693,7 @@ final class ChatModel {
         stopHandler?()
         runner = nil
         for i in messages.indices where messages[i].isStreaming { messages[i].isStreaming = false }
-        if let i = messages.lastIndex(where: { $0.role == .assistant }), messages[i].text.isEmpty { messages.remove(at: i) }
+        if let i = messages.lastIndex(where: { $0.role == .assistant }), messages[i].text.isEmpty, (messages[i].thinking ?? "").isEmpty { messages.remove(at: i) }
         isSending = false
         commit()
     }
@@ -695,11 +707,28 @@ final class ChatModel {
     }
 
     func appendDelta(_ s: String, to id: UUID) {
-        if let i = messages.firstIndex(where: { $0.id == id }) { messages[i].text += s }
+        if let i = messages.firstIndex(where: { $0.id == id }) {
+            if messages[i].text.isEmpty { closeThinking(i) }
+            messages[i].text += s
+        }
+    }
+
+    func appendThinking(_ s: String, to id: UUID) {
+        guard let i = messages.firstIndex(where: { $0.id == id }) else { return }
+        if messages[i].thinkingStart == nil && messages[i].thinkingSeconds == nil { messages[i].thinkingStart = Date() }
+        messages[i].thinking = (messages[i].thinking ?? "") + s
+    }
+
+    private func closeThinking(_ i: Int) {
+        if let s = messages[i].thinkingStart, messages[i].thinkingSeconds == nil {
+            messages[i].thinkingSeconds = Date().timeIntervalSince(s)
+            messages[i].thinkingStart = nil
+        }
     }
 
     func finish(_ id: UUID, error: String? = nil) {
         if let i = messages.firstIndex(where: { $0.id == id }) {
+            closeThinking(i)
             messages[i].isStreaming = false
             if let error { messages[i].text += (messages[i].text.isEmpty ? "" : "\n\n") + "Error: " + error }
         }
