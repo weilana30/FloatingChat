@@ -203,6 +203,10 @@ extension AppDelegate {
         case "send": m.send(i["prompt"] ?? "")
         case "stop": m.stop()
         case "attach": m.addAttachments((i["path"] ?? "").components(separatedBy: "|").filter { !$0.isEmpty }.map { URL(fileURLWithPath: $0) })
+        case "extract":
+            let (a, notice) = Attachment.make(URL(fileURLWithPath: i["path"] ?? ""))
+            if let a { tl.info("TEST_EXTRACT kind=\(String(describing: a.kind), privacy: .public) text=\((AttachmentPrep.extractText(a) ?? "<nil>").replacingOccurrences(of: "\n", with: " / ").prefix(200), privacy: .public)") }
+            else { tl.info("TEST_EXTRACT rejected: \(notice, privacy: .public)") }
         case "setDraft": m.draftToRestore = (i["text"] ?? "").replacingOccurrences(of: "\\n", with: "\n")
         case "newChat":
             let p = i["project"] ?? "none"
