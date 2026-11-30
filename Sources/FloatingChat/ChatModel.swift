@@ -92,7 +92,8 @@ final class ChatModel {
     var chats: [Chat] = []
     var projects: [Project] = []
     var currentChatID = UUID()
-    var sidebarOpen = false
+    var sidebarOpen = false { didSet { if sidebarOpen != oldValue { onSidebarChange?(sidebarOpen) } } }
+    @ObservationIgnored var onSidebarChange: ((Bool) -> Void)?
     @ObservationIgnored let store = ChatStore()
 
     // Wiring (not observed).

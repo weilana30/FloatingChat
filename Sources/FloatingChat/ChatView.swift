@@ -37,32 +37,32 @@ struct ChatView: View {
     private var spring: Animation { reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 0.85) }
     private var canSend: Bool { model.isSending || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    var body: some View {
+    private var chatColumn: some View {
         VStack(spacing: 0) {
             if model.isExpanded {
                 header.transition(.opacity)
-                ZStack(alignment: .leading) {
-                    transcript
-                    if model.sidebarOpen {
-                        Color.black.opacity(0.12)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .padding(.horizontal, 6).padding(.top, 6)
-                            .contentShape(Rectangle())
-                            .onTapGesture { closeSidebar() }
-                            .transition(.opacity)
-                            .zIndex(1)
-                        SidebarView(model: model)
-                            .frame(width: 208)
-                            .padding(.leading, 6).padding(.top, 6)
-                            .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
-                            .zIndex(2)
-                    }
-                }
+                transcript
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
             inputRow
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if model.isExpanded && model.sidebarOpen {
+                SidebarView(model: model)
+                    .frame(width: FloatingPanel.sidebarWidth)
+                    .frame(maxHeight: .infinity)
+                    .background(.regularMaterial)
+                    .overlay(alignment: .trailing) { Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 0.5) }
+                    .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
+            }
+            chatColumn.frame(minWidth: 300)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .clipped()
         .ignoresSafeArea()
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
             .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5).allowsHitTesting(false).ignoresSafeArea())
