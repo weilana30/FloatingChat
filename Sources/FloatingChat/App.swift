@@ -202,6 +202,7 @@ extension AppDelegate {
         switch i["cmd"] ?? "" {
         case "send": m.send(i["prompt"] ?? "")
         case "stop": m.stop()
+        case "attach": m.addAttachments((i["path"] ?? "").components(separatedBy: "|").filter { !$0.isEmpty }.map { URL(fileURLWithPath: $0) })
         case "setDraft": m.draftToRestore = (i["text"] ?? "").replacingOccurrences(of: "\\n", with: "\n")
         case "newChat":
             let p = i["project"] ?? "none"

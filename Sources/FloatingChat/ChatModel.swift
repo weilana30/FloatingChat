@@ -34,16 +34,18 @@ func displayModelName(_ id: String) -> String {
 struct ChatMessage: Identifiable, Equatable, Codable {
     enum Role: String, Codable { case user, assistant, notice, error }
     // Transient fields (imageURL: temp screenshot, isStreaming) are not persisted.
-    enum CodingKeys: String, CodingKey { case id, role, text, showSettingsButton }
+    enum CodingKeys: String, CodingKey { case id, role, text, showSettingsButton, attachments }
     let id: UUID
     let role: Role
     var text: String
     var imageURL: URL?
     var isStreaming = false
     var showSettingsButton = false
-    init(id: UUID = UUID(), role: Role, text: String, imageURL: URL? = nil, isStreaming: Bool = false, showSettingsButton: Bool = false) {
+    /// Display names of files attached to a user message (contents are never stored).
+    var attachments: [String]?
+    init(id: UUID = UUID(), role: Role, text: String, imageURL: URL? = nil, isStreaming: Bool = false, showSettingsButton: Bool = false, attachments: [String]? = nil) {
         self.id = id; self.role = role; self.text = text; self.imageURL = imageURL
-        self.isStreaming = isStreaming; self.showSettingsButton = showSettingsButton
+        self.isStreaming = isStreaming; self.showSettingsButton = showSettingsButton; self.attachments = attachments
     }
 }
 
@@ -71,6 +73,7 @@ final class ChatModel {
     var windowsError: String?
     var captureFlashTick = 0
     var dictationTick = 0
+    var attachments: [Attachment] = []   // draft attachments, cleared on send
     var panelDetached = false            // mirrored from FloatingPanel (for the + menu)
     @ObservationIgnored var hasDraft = false
     @ObservationIgnored var onClose: (() -> Void)?
@@ -526,7 +529,9 @@ final class ChatModel {
         }
 
         lastImagePath = nil; lastFellBack = false
-        let userMsg = ChatMessage(role: .user, text: prompt)
+        let sentAttachments = attachments
+        attachments = []
+        let userMsg = ChatMessage(role: .user, text: prompt, attachments: sentAttachments.isEmpty ? nil : sentAttachments.map(\.name))
         messages.append(userMsg)
         if let i = currentIndex, chats[i].title.isEmpty {
             let one = prompt.replacingOccurrences(of: "\n", with: " ")
@@ -565,7 +570,18 @@ final class ChatModel {
                 }
             }
             guard self.activeTurn == turn, !Task.isCancelled else { return }
-            self.startCLI(turn: turn, prompt: prompt, imageURL: imageURL)
+            var fullPrompt = prompt
+            var extraImages: [URL] = []
+            if !sentAttachments.isEmpty {
+                let dir = Self.screenshotDir
+                let prepared = await Task.detached { AttachmentPrep.prepare(sentAttachments, dir: dir) }.value
+                guard self.activeTurn == turn, !Task.isCancelled else { prepared.images.forEach(Capture.cleanup); return }
+                fullPrompt += prepared.text.isEmpty ? "" : "\n" + prepared.text
+                extraImages = prepared.images
+                self.screenshots.append(contentsOf: prepared.images)
+                for n in prepared.notices { self.insertNotice(n, before: userMsg.id, after: true) }
+            }
+            self.startCLI(turn: turn, prompt: fullPrompt, imageURL: imageURL, extraImages: extraImages)
         }
     }
 
@@ -579,13 +595,13 @@ final class ChatModel {
         else { messages.append(n) }
     }
 
-    private func startCLI(turn: UUID, prompt: String, imageURL: URL?) {
+    private func startCLI(turn: UUID, prompt: String, imageURL: URL?, extraImages: [URL] = []) {
         let assistantID = beginAssistantMessage()
         let runner = CLIRunner()
         self.runner = runner
         var cwd = folder(for: currentChat.projectID)
         if let c = cwd, !FileManager.default.fileExists(atPath: c.path) { cwd = nil }
-        let req = CLIRequest(provider: provider, model: model, prompt: prompt, imageURL: imageURL, sessionID: sessionID, effort: effort, workingDirectory: cwd)
+        let req = CLIRequest(provider: provider, model: model, prompt: prompt, imageURL: imageURL, extraImages: extraImages, sessionID: sessionID, effort: effort, workingDirectory: cwd)
         lastCWD = (cwd ?? CLIRunner.workDirectory).path
         log.info("cli start: cwd=\(self.lastCWD, privacy: .public) \(req.provider.rawValue, privacy: .public) model=\(req.model, privacy: .public) image=\(imageURL != nil) resume=\(req.sessionID != nil)")
         let providerAtStart = provider
