@@ -71,7 +71,9 @@ private final class PanelContainer: NSView {
         arrow.frame = NSRect(x: arrowX - Self.arrowW / 2, y: bounds.height - FloatingPanel.arrowH - 1, width: Self.arrowW, height: h)
         let ns = HideNubView.size, nw = ns.width + HideNubView.widen
         let nx = nubSide == .left ? HideNubView.inset : bounds.width - HideNubView.inset - nw
-        nub.frame = NSRect(x: nx, y: body.frame.midY - ns.height / 2, width: nw, height: ns.height)
+        // Upper part of the edge side, so it never sits where the tuck tab appears (centred on the panel).
+        let ny = max(body.frame.minY, body.frame.maxY - 56 - ns.height)
+        nub.frame = NSRect(x: nx, y: ny, width: nw, height: ns.height)
     }
 }
 
@@ -272,6 +274,8 @@ private final class TabPanel: NSPanel {
     var onHover: (() -> Void)?
     var onClick: (() -> Void)?
     private var hoverItem: DispatchWorkItem?
+    /// False after a nub-click tuck until the mouse leaves the tab, so the tab under the cursor doesn't peek at once.
+    private var armed = true
     private let tabView = TuckTabView(frame: NSRect(origin: .zero, size: TuckTabView.windowSize))
 
     static var size: NSSize { TuckTabView.windowSize }
@@ -293,15 +297,18 @@ private final class TabPanel: NSPanel {
     func setSide(_ side: FloatingPanel.Side) { tabView.setSide(side) }
     func setBadge(_ on: Bool) { tabView.setBadge(on) }
     func hoverLook(_ on: Bool) { tabView.setHover(on) }
+    /// Ignore hover-peek until the mouse has left the tab (only if it is currently over it).
+    func disarmIfMouseOver() { armed = !frame.insetBy(dx: -4, dy: -4).contains(NSEvent.mouseLocation) }
 
     override func mouseEntered(with event: NSEvent) {
         tabView.setHover(true)
         hoverItem?.cancel()
+        guard armed else { return }
         let w = DispatchWorkItem { [weak self] in self?.onHover?() }
         hoverItem = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: w)
     }
-    override func mouseExited(with event: NSEvent) { hoverItem?.cancel(); tabView.setHover(false) }
+    override func mouseExited(with event: NSEvent) { armed = true; hoverItem?.cancel(); tabView.setHover(false) }
     override func mouseDown(with event: NSEvent) { hoverItem?.cancel(); onClick?() }
     override func orderOut(_ sender: Any?) { tabView.setHover(false); super.orderOut(sender) }
 }
@@ -1105,6 +1112,7 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
         off.origin.x = side == .left ? vis.minX - home.width : vis.maxX
         placeTab(side: side, vis: vis, midY: home.midY)
         if !tabWin.isVisible { tabWin.alphaValue = 0; tabWin.orderFrontRegardless() }
+        if reason == "nub" { tabWin.disarmIfMouseOver() }
         NSAnimationContext.runAnimationGroup { ctx in ctx.duration = 0.25; tabWin.animator().alphaValue = 1 }
         releaseT = CACurrentMediaTime()
         testLog?("TEST_TUCK start reason=\(reason) side=\(side.rawValue) v=\(Int(velocity.dx)) from=\(NSStringFromRect(frame))")
