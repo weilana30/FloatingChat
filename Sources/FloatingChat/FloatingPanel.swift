@@ -316,6 +316,12 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
     private var animating = false
     private var barH: CGFloat = FloatingPanel.barHeight
     private var animToken = 0
+    /// Extra window width currently added for the push-style sidebar, and the side it grew toward.
+    private var sidebarGrown: CGFloat = 0
+    private var sidebarGrowLeft = true
+    private var goalFrame = NSRect.zero
+    static let sidebarWidth: CGFloat = 208
+    private var baseFrame: NSRect { programmatic > 0 ? goalFrame : frame }
 
     /// Screen frame of the status item's button (set by AppDelegate).
     var anchorProvider: (() -> NSRect?)?
@@ -416,6 +422,7 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
         model.panelDetached = detached
         model.onExpandedChange = { [weak self] in self?.setExpanded($0) }
         model.onInputHeightChange = { [weak self] h in self?.setBarHeight(h) }
+        model.onSidebarChange = { [weak self] in self?.setSidebar($0) }
         model.onHide = { [weak self] in self?.hide() }
         model.onClose = { [weak self] in self?.hideAndResetPlacement() }
         model.onReattach = { [weak self] in self?.reattach(); self?.present() }
@@ -677,7 +684,7 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
     private var contentHeight: CGFloat { frame.height - inset }
 
     private func applyLimits() {
-        minSize = NSSize(width: 340, height: (expanded ? 280 : barH) + inset)
+        minSize = NSSize(width: 340 + sidebarGrown, height: (expanded ? 280 : barH) + inset)
         maxSize = NSSize(width: 10000, height: expanded ? 10000 : barH + inset)
     }
 
@@ -699,7 +706,7 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
         let screen = a.flatMap { r in NSScreen.screens.first { $0.frame.intersects(r) } } ?? NSScreen.main
         let vis = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let cx = a?.midX ?? vis.midX
-        var x = cx - width / 2
+        var x = cx - (width - sidebarGrown) / 2 - sidebarGrown
         x = min(max(x, vis.minX + 8), vis.maxX - width - 8)
         let topY = (a.map { min($0.minY, vis.maxY) } ?? vis.maxY) - 4
         let h = min(contentH, vis.height - 16 - Self.arrowH) + Self.arrowH
@@ -733,6 +740,7 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
     }
 
     private func animate(to f: NSRect, duration: TimeInterval = 0.28, spring: Bool = false, completion: (() -> Void)? = nil) {
+        goalFrame = f
         programmatic += 1
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = reduceMotion ? 0 : duration
@@ -749,7 +757,7 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
         if expanded { fullHeight = max(280, contentHeight) }
         expanded = on
         defaults.set(on, forKey: "panel.expanded")
-        var f = frame
+        var f = baseFrame
         let vis = (screenFor(frame) ?? NSScreen.main)?.visibleFrame
         let ch = on ? min(fullHeight, (vis?.height ?? 900) - 16 - inset) : barH
         f.size.height = ch + inset
@@ -762,6 +770,40 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
             self?.animating = false
             self?.applyLimits()
             self?.save()
+        }
+    }
+
+    /// Push-style sidebar: grow the window by the sidebar width (toward the side with room), shrink back on close.
+    private func setSidebar(_ open: Bool) {
+        let sw = Self.sidebarWidth
+        var f = baseFrame
+        let vis = (screenFor(f) ?? NSScreen.main)?.visibleFrame ?? .zero
+        if open {
+            guard sidebarGrown == 0, expanded else { return }
+            let roomLeft = f.minX - (vis.minX + 8), roomRight = (vis.maxX - 8) - f.maxX
+            let left = detached ? (side == .left ? false : (side == .right ? true : roomLeft >= roomRight)) : true
+            let room = max(0, left ? roomLeft : roomRight)
+            // grow into the room available, but never squeeze the chat column below 300pt
+            let g = max(min(sw, room), sw - max(0, f.width - 300))
+            sidebarGrown = g; sidebarGrowLeft = left
+            if left { f.origin.x -= g }
+            f.size.width += g
+        } else {
+            guard sidebarGrown > 0 else { return }
+            let g = sidebarGrown
+            sidebarGrown = 0
+            if sidebarGrowLeft { f.origin.x += g }
+            f.size.width -= g
+        }
+        minSize = NSSize(width: 300, height: Self.barHeight)
+        maxSize = NSSize(width: 10000, height: 10000)
+        animToken += 1
+        let tok = animToken
+        animating = true
+        animate(to: f, duration: 0.3, spring: true) { [weak self] in
+            guard let self, tok == self.animToken else { return }
+            self.animating = false
+            self.applyLimits(); self.save()
         }
     }
 
