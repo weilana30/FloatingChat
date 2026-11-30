@@ -19,7 +19,7 @@ struct ChatView: View {
     private var showJump: Bool { !following && distanceFromBottom > 40 }
 
     /// Height of the input text (1...8 lines), measured with the same font and the field's width.
-    private var totalInputHeight: CGFloat { fieldHeight + 42 + (model.attachments.isEmpty ? 0 : 30) + (dictation.notice != nil ? 28 : 0) }
+    private var totalInputHeight: CGFloat { fieldHeight + 42 + 22 + (model.attachments.isEmpty ? 0 : 30) + (dictation.notice != nil ? 28 : 0) }
     private func reportHeight() { model.inputHeight = totalInputHeight; model.onInputHeightChange?(totalInputHeight) }
 
     private var fieldHeight: CGFloat {
@@ -40,6 +40,11 @@ struct ChatView: View {
 
     private var chatColumn: some View {
         VStack(spacing: 0) {
+            if !model.isExpanded {
+                HStack(spacing: 0) { TrafficLights(model: model); Spacer(minLength: 0) }
+                    .padding(.horizontal, 14).padding(.top, 6).frame(height: 22)
+                    .transition(.opacity)
+            }
             if model.isExpanded {
                 header.transition(.opacity)
                 transcript
@@ -218,7 +223,7 @@ struct ChatView: View {
                     submit(); return .handled
                 }
                 .onKeyPress(.escape, phases: .down) { _ in
-                    if model.sidebarOpen { closeSidebar() } else if model.isExpanded { model.setExpanded(false) } else { model.onHide?() }
+                    if model.sidebarOpen { closeSidebar() } else if model.panelZoomed { } else if model.isExpanded { model.setExpanded(false) } else { model.onHide?() }
                     return .handled
                 }
             micButton
@@ -238,7 +243,6 @@ struct ChatView: View {
     /// Slim text-control row under the bar: expand chevron at the left; model, effort and usage ring at the right.
     private var slimRow: some View {
         HStack(spacing: 2) {
-            if !model.isExpanded { TrafficLights(model: model) }
             Spacer(minLength: 4)
             modelMenu
             effortMenu
@@ -856,12 +860,11 @@ private struct Pressable: ButtonStyle {
             dot(Color(red: 1, green: 0.373, blue: 0.341), "xmark", "Close") {
                 if NSEvent.modifierFlags.contains(.option) { NSApp.terminate(nil) } else { model.onClose?() }
             }
-            dot(Color(red: 0.996, green: 0.737, blue: 0.18), "minus", "Collapse") { model.setExpanded(false) }
+            dot(Color(red: 0.996, green: 0.737, blue: 0.18), model.isExpanded ? "minus" : "plus",
+                model.isExpanded ? "Collapse" : "Expand") { model.onYellow?() }
             dot(Color(red: 0.157, green: 0.784, blue: 0.251),
-                model.isExpanded ? "plus" : "arrow.up.left.and.arrow.down.right",
-                model.isExpanded ? ((model.isLargeSize?() ?? false) ? "Shrink" : "Expand") : "Expand") {
-                if model.isExpanded { model.onToggleLarge?() } else { model.setExpanded(true) }
-            }
+                model.panelZoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                model.panelZoomed ? "Exit Full Screen" : "Enter Full Screen") { model.onToggleZoom?() }
         }
         .onHover { hover = $0 }
     }
