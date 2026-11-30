@@ -12,6 +12,7 @@ struct CLIRequest {
     var model: String
     var prompt: String
     var imageURL: URL?
+    var extraImages: [URL] = []   // attached images (already converted/copied)
     var sessionID: String?
     var effort: String = "medium"
     var workingDirectory: URL? = nil   // nil = scratch work dir
@@ -102,6 +103,11 @@ final class CLIRunner {
                                            "media_type": isJPEG ? "image/jpeg" : "image/png",
                                            "data": data.base64EncodedString()]])
             }
+            for img in req.extraImages {
+                guard let data = try? Data(contentsOf: img) else { continue }
+                content.append(["type": "image",
+                                "source": ["type": "base64", "media_type": AttachmentPrep.mediaType(img), "data": data.base64EncodedString()]])
+            }
             content.append(["type": "text", "text": req.prompt])
             let msg: [String: Any] = ["type": "user",
                                       "message": ["role": "user", "content": content]]
@@ -116,6 +122,7 @@ final class CLIRunner {
                      "-c", "sandbox_mode=\"read-only\"",
                      "-c", "model_reasoning_effort=\"\(req.effort)\""]
             if let img = req.imageURL { args += ["-i", img.path] }
+            for img in req.extraImages { args += ["-i", img.path] }
             // `--` so a prompt starting with "-" isn't parsed as a flag; placed after -i (which is variadic).
             args += ["--", req.prompt]
         }

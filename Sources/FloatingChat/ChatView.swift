@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 @MainActor
 struct ChatView: View {
@@ -10,6 +11,7 @@ struct ChatView: View {
     @State private var pulse = false
     @State private var fieldWidth: CGFloat = 200
     @State private var hoverUsage = false
+    @State private var dropTargeted = false
     @State private var following = true
     @State private var scrollPending = false
     @State private var wheelMonitor: Any?
@@ -17,7 +19,7 @@ struct ChatView: View {
     private var showJump: Bool { !following && distanceFromBottom > 40 }
 
     /// Height of the input text (1...8 lines), measured with the same font and the field's width.
-    private var totalInputHeight: CGFloat { fieldHeight + 42 + (dictation.notice != nil ? 28 : 0) }
+    private var totalInputHeight: CGFloat { fieldHeight + 42 + (model.attachments.isEmpty ? 0 : 30) + (dictation.notice != nil ? 28 : 0) }
     private func reportHeight() { model.inputHeight = totalInputHeight; model.onInputHeightChange?(totalInputHeight) }
 
     private var fieldHeight: CGFloat {
@@ -66,12 +68,43 @@ struct ChatView: View {
             .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5).allowsHitTesting(false).ignoresSafeArea())
         .animation(spring, value: model.isExpanded)
         .animation(spring, value: model.sidebarOpen)
+        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in handleDrop(providers) }
+        .overlay {
+            if dropTargeted {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.accentColor, lineWidth: 2)
+                        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.accentColor.opacity(0.08)))
+                    Label("Drop files to attach", systemImage: "paperclip").font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(Capsule().fill(.regularMaterial))
+                }
+                .ignoresSafeArea().allowsHitTesting(false).transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.12), value: dropTargeted)
+        .animation(spring, value: model.attachments.count)
         .onChange(of: model.focusTick) { focused = true }
         .onAppear { focused = true }
         .onChange(of: draft) { model.hasDraft = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         .onChange(of: model.draftToRestore) {
             if let d = model.draftToRestore { draft = d; model.draftToRestore = nil }
         }
+    }
+
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !fileProviders.isEmpty else { return false }
+        let m = model
+        for p in fileProviders {
+            p.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                var url: URL?
+                if let d = item as? Data { url = URL(dataRepresentation: d, relativeTo: nil) }
+                else if let u = item as? URL { url = u }
+                guard let url else { return }
+                DispatchQueue.main.async { m.addAttachments([url]) }
+            }
+        }
+        return true
     }
 
     private func closeSidebar() { model.sidebarOpen = false; model.focusTick += 1 }
@@ -146,6 +179,25 @@ struct ChatView: View {
     }
 
     private var inputPill: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if !model.attachments.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(model.attachments) { a in AttachmentChip(attachment: a) { model.removeAttachment(a.id) } }
+                    }
+                    .padding(.horizontal, 4)
+                }
+                .frame(height: 26)
+            }
+            pillRow
+        }
+        .padding(.horizontal, 7).padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.primary.opacity(0.06)))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+        .padding(.horizontal, 8).padding(.top, 6)
+    }
+
+    private var pillRow: some View {
         HStack(alignment: .bottom, spacing: 4) {
             plusMenu
             TextField("Ask anything", text: $draft, axis: .vertical)
@@ -179,10 +231,6 @@ struct ChatView: View {
             .disabled(!canSend)
             .help(model.isSending ? "Stop" : "Send")
         }
-        .padding(.horizontal, 7).padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.primary.opacity(0.06)))
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
-        .padding(.horizontal, 8).padding(.top, 6)
     }
 
     /// Slim text-control row under the bar: expand chevron at the left; model, effort and usage ring at the right.
@@ -256,7 +304,7 @@ struct ChatView: View {
 
     private var plusMenu: some View {
         Menu {
-            Section("Screen Context") {
+            Menu {
                 Button { model.chooseFullScreen() } label: {
                     Label("Full Screen", systemImage: model.captureEnabled && model.captureTarget == .display ? "checkmark" : "display")
                 }
@@ -271,16 +319,10 @@ struct ChatView: View {
                 Button { model.chooseNoScreen() } label: {
                     Label("No Screen", systemImage: !model.captureEnabled ? "checkmark" : "eye.slash")
                 }
+                Divider()
                 Button { ObservationGlow.shared.toggleEnabled() } label: { Label("Show Observation Glow", systemImage: ObservationGlowSettings.shared.enabled ? "checkmark" : "sparkles") }
-            }
-            Divider()
-            if model.panelDetached { Button("Reattach to Menu Bar") { model.onReattach?() } }
-            Button("New Chat") { model.newChatInCurrentProject() }
-            Button("New Project\u{2026}") { model.newProjectInteractive() }
-            Button(model.sidebarOpen ? "Hide Chats Sidebar" : "Show Chats Sidebar") {
-                if !model.isExpanded { model.setExpanded(true) }
-                model.sidebarOpen.toggle()
-            }
+            } label: { Label("Screen Context", systemImage: "display") }
+            Button { model.uploadFilesInteractive() } label: { Label("Upload Files\u{2026}", systemImage: "paperclip") }
         } label: {
             Image(systemName: "plus").font(.system(size: 14, weight: .medium))
                 .foregroundStyle(model.captureEnabled ? Color.accentColor : Color.secondary)
@@ -291,7 +333,7 @@ struct ChatView: View {
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .frame(width: 22, height: 26)
-        .help("Screen: \(model.targetShortName). Click for screen context, new chat, projects.")
+        .help("Screen: \(model.targetShortName). Click for screen context and file upload.")
         .onChange(of: model.captureFlashTick) {
             withAnimation(.easeOut(duration: 0.075)) { flash = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.075) { withAnimation(.easeIn(duration: 0.075)) { flash = false } }
@@ -503,6 +545,9 @@ private struct MessageRow: View {
                     Text(message.text).font(.system(size: 14.5)).foregroundStyle(.white).textSelection(.enabled)
                         .padding(.horizontal, 13).padding(.vertical, 8)
                         .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.accentColor))
+                    if let names = message.attachments, !names.isEmpty {
+                        HStack(spacing: 4) { ForEach(Array(names.enumerated()), id: \.offset) { _, n in SentAttachmentChip(name: n) } }
+                    }
                 }
             }
         case .assistant:
