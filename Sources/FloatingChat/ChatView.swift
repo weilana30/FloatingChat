@@ -36,7 +36,7 @@ struct ChatView: View {
     @Environment(\.colorScheme) private var scheme
 
     private var spring: Animation { reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 0.85) }
-    private var canSend: Bool { model.isSending || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var canSend: Bool { model.isSending || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.captureEnabled || !model.attachments.isEmpty }
 
     private var chatColumn: some View {
         VStack(spacing: 0) {
@@ -348,7 +348,7 @@ struct ChatView: View {
 
     private func submit() {
         let t = draft
-        guard !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !model.isSending else { return }
+        guard canSend, !model.isSending else { return }
         dictation.stop()
         draft = ""
         model.send(t)
@@ -432,6 +432,7 @@ struct ChatView: View {
                 .animation(.easeOut(duration: 0.18), value: showJump)
             }
             .onChange(of: model.messages.last?.text) { followScroll(proxy, jump: 0) }
+            .onChange(of: model.messages.last?.thinking) { followScroll(proxy, jump: 0) }
             .onChange(of: model.messages.count) { followScroll(proxy, jump: 0) }
             .onChange(of: model.isSending) {
                 if model.isSending { following = true; scrollToEnd(proxy, animated: true) }
@@ -530,9 +531,16 @@ private struct MessageRow: View {
             HStack {
                 Spacer(minLength: 48)
                 VStack(alignment: .trailing, spacing: 6) {
-                    Text(message.text).font(.system(size: 14.5)).foregroundStyle(.white).textSelection(.enabled)
-                        .padding(.horizontal, 13).padding(.vertical, 8)
-                        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.accentColor))
+                    if !message.text.isEmpty {
+                        Text(message.text).font(.system(size: 14.5)).foregroundStyle(.white).textSelection(.enabled)
+                            .padding(.horizontal, 13).padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.accentColor))
+                    } else if message.attachments?.isEmpty ?? true {
+                        Label("Screen", systemImage: "display").font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.accentColor.opacity(0.85)))
+                    }
                     if let names = message.attachments, !names.isEmpty {
                         HStack(spacing: 4) { ForEach(Array(names.enumerated()), id: \.offset) { _, n in SentAttachmentChip(name: n) } }
                     }
@@ -582,12 +590,17 @@ private struct AssistantRow: View {
     var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 6) {
-                if message.isStreaming && message.text.isEmpty {
+                if message.isStreaming && message.text.isEmpty && (message.thinking ?? "").isEmpty {
                     ThinkingView().transition(reduceMotion ? .opacity : .asymmetric(insertion: .opacity, removal: .scale(scale: 1.5).combined(with: .opacity)))
                 }
                 else {
+                    if let th = message.thinking, !th.isEmpty {
+                        ThinkingSection(message: message)
+                    }
+                    if !message.text.isEmpty || !message.isStreaming {
                     MessageWebView(text: message.text, height: $webHeight)
                         .frame(height: max(webHeight, 18))
+                    }
                 }
             }
             .padding(.horizontal, 11).padding(.vertical, 9)
@@ -888,5 +901,73 @@ private struct Pressable: ButtonStyle {
         func makeBody(configuration: Configuration) -> some View {
             configuration.label.brightness(configuration.isPressed ? -0.15 : 0)
         }
+    }
+}
+
+/// Collapsible "Thinking" block: expanded while reasoning streams, collapses once the answer starts.
+private struct ThinkingSection: View {
+    let message: ChatMessage
+    @State private var expanded: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(message: ChatMessage) {
+        self.message = message
+        _expanded = State(initialValue: message.isStreaming && message.text.isEmpty)
+    }
+
+    private var active: Bool { message.isStreaming && message.text.isEmpty }
+
+    private var title: String {
+        if active { return "Thinking\u{2026}" }
+        if let s = message.thinkingSeconds { return "Thought for \(max(1, Int(s.rounded())))s" }
+        return "Thought"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button { withAnimation(.easeOut(duration: 0.2)) { expanded.toggle() } } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "brain").font(.system(size: 10.5))
+                    header
+                    Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold))
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                }
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if expanded, let t = message.thinking {
+                ScrollView {
+                    Text(t).font(.system(size: 11)).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .defaultScrollAnchor(active ? .bottom : .top)
+                .frame(maxHeight: 112)
+                .fixedSize(horizontal: false, vertical: true)
+                .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.08),
+                                             .init(color: .black, location: 0.92), .init(color: .clear, location: 1)],
+                                     startPoint: .top, endPoint: .bottom))
+                .transition(.opacity)
+            }
+        }
+        .onChange(of: active) { if !active { withAnimation(.easeOut(duration: 0.2)) { expanded = false } } }
+    }
+
+    @ViewBuilder private var header: some View {
+        let label = Text(title).font(.system(size: 11.5, weight: .medium))
+        if active && !reduceMotion {
+            TimelineView(.animation(minimumInterval: 1 / 30)) { ctx in
+                let t = ctx.date.timeIntervalSinceReferenceDate
+                label.overlay {
+                    GeometryReader { g in
+                        let x = (CGFloat((t * 0.55).truncatingRemainder(dividingBy: 1)) * 2 - 0.5) * g.size.width
+                        LinearGradient(colors: [.clear, Color.primary.opacity(0.9), .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: g.size.width * 0.5).offset(x: x - g.size.width * 0.25)
+                    }
+                    .mask(label)
+                }
+            }
+        } else { label }
     }
 }

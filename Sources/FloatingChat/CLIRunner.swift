@@ -23,6 +23,7 @@ struct CLIRequest {
 enum CLIEvent {
     case session(String)
     case textDelta(String)
+    case thinkingDelta(String)
     case usage(UsageSnapshot)
     case done
     case error(String)
@@ -132,7 +133,8 @@ final class CLIRunner {
             if let s = req.sessionID, !s.isEmpty { args += ["resume", s] }
             args += ["--json", "--skip-git-repo-check", "-m", req.model,
                      "-c", "sandbox_mode=\"read-only\"",
-                     "-c", "model_reasoning_effort=\"\(req.effort)\""]
+                     "-c", "model_reasoning_effort=\"\(req.effort)\"",
+                     "-c", "model_reasoning_summary=\"auto\""]
             if let img = req.imageURL { args += ["-i", img.path] }
             for img in req.extraImages { args += ["-i", img.path] }
             // `--` so a prompt starting with "-" isn't parsed as a flag; placed after -i (which is variadic).
@@ -251,6 +253,8 @@ private final class LineParser {
     private var buffer = Data()
     private let lock = NSLock()
     private var sawDelta = false
+    private var sawThinkingDelta = false
+    private var sawCodexThinking = false
     private(set) var finished = false
 
     init(provider: CLIProvider, send: @escaping (CLIEvent) -> Void) {
@@ -297,16 +301,26 @@ private final class LineParser {
             if let ev = obj["event"] as? [String: Any],
                ev["type"] as? String == "content_block_delta",
                let delta = ev["delta"] as? [String: Any],
-               delta["type"] as? String == "text_delta",
-               let t = delta["text"] as? String, !t.isEmpty {
-                sawDelta = true
-                send(.textDelta(t))
+               let dt = delta["type"] as? String {
+                if dt == "text_delta", let t = delta["text"] as? String, !t.isEmpty {
+                    sawDelta = true
+                    send(.textDelta(t))
+                } else if dt == "thinking_delta", let t = delta["thinking"] as? String, !t.isEmpty {
+                    sawThinkingDelta = true
+                    send(.thinkingDelta(t))
+                }
             }
         case "assistant":
             if !sawDelta, let msg = obj["message"] as? [String: Any],
                let content = msg["content"] as? [[String: Any]] {
                 for c in content where c["type"] as? String == "text" {
                     if let t = c["text"] as? String, !t.isEmpty { send(.textDelta(t)) }
+                }
+            }
+            if !sawThinkingDelta, let msg = obj["message"] as? [String: Any],
+               let content = msg["content"] as? [[String: Any]] {
+                for c in content where c["type"] as? String == "thinking" {
+                    if let t = c["thinking"] as? String, !t.isEmpty { send(.thinkingDelta(t)) }
                 }
             }
         case "rate_limit_event":
@@ -328,6 +342,12 @@ private final class LineParser {
         case "thread.started":
             if let tid = obj["thread_id"] as? String { send(.session(tid)) }
         case "item.completed":
+            if let item = obj["item"] as? [String: Any], item["type"] as? String == "reasoning",
+               let t = item["text"] as? String, !t.isEmpty {
+                // Reasoning summaries arrive as whole items; show each as it lands.
+                send(.thinkingDelta(sawCodexThinking ? "\n\n" + t : t))
+                sawCodexThinking = true
+            }
             if let item = obj["item"] as? [String: Any], item["type"] as? String == "agent_message",
                let t = item["text"] as? String, !t.isEmpty {
                 // Multiple agent messages in one turn: separate with a blank line.
