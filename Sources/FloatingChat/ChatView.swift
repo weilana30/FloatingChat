@@ -33,6 +33,7 @@ struct ChatView: View {
     }
     private let dictation = Dictation.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
 
     private var spring: Animation { reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 0.85) }
     private var canSend: Bool { model.isSending || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -192,8 +193,8 @@ struct ChatView: View {
             pillRow
         }
         .padding(.horizontal, 7).padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.primary.opacity(0.06)))
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(scheme == .dark ? Color.white.opacity(0.09) : Color.white.opacity(0.9)))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(scheme == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.14), lineWidth: 0.5))
         .padding(.horizontal, 8).padding(.top, 6)
     }
 
@@ -226,6 +227,7 @@ struct ChatView: View {
                     .font(.system(size: 22))
                     .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.5))
                     .frame(width: 26, height: 26)
+                    .overlay(Circle().strokeBorder(Color.white.opacity(canSend ? 0.85 : 0.35), lineWidth: 1.5).frame(width: 24, height: 24))
             }
             .buttonStyle(Pressable())
             .disabled(!canSend)
