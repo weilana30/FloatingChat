@@ -73,6 +73,7 @@ final class ChatModel {
     var windowsError: String?
     var captureFlashTick = 0
     var dictationTick = 0
+    @ObservationIgnored var recentAttachURLs: [String: Date] = [:]
     var attachments: [Attachment] = []   // draft attachments, cleared on send
     var panelDetached = false            // mirrored from FloatingPanel (for the + menu)
     @ObservationIgnored var hasDraft = false
@@ -578,16 +579,20 @@ final class ChatModel {
             guard self.activeTurn == turn, !Task.isCancelled else { return }
             var fullPrompt = prompt
             var extraImages: [URL] = []
+            var extraDocs: [URL] = []
+            var attachDir: URL?
+            let native = self.provider == .claude
             if !sentAttachments.isEmpty {
                 let dir = Self.screenshotDir
-                let prepared = await Task.detached { AttachmentPrep.prepare(sentAttachments, dir: dir) }.value
-                guard self.activeTurn == turn, !Task.isCancelled else { prepared.images.forEach(Capture.cleanup); return }
+                let prepared = await Task.detached { AttachmentPrep.prepare(sentAttachments, dir: dir, nativePDF: native) }.value
+                guard self.activeTurn == turn, !Task.isCancelled else { prepared.images.forEach(Capture.cleanup); prepared.turnDir.map(Capture.cleanup); return }
                 fullPrompt += prepared.text.isEmpty ? "" : "\n" + prepared.text
-                extraImages = prepared.images
+                extraImages = prepared.images; extraDocs = prepared.documents; attachDir = prepared.turnDir
+                if let t = prepared.turnDir { self.screenshots.append(t) }
                 self.screenshots.append(contentsOf: prepared.images)
                 for n in prepared.notices { self.insertNotice(n, before: userMsg.id, after: true) }
             }
-            self.startCLI(turn: turn, prompt: fullPrompt, imageURL: imageURL, extraImages: extraImages)
+            self.startCLI(turn: turn, prompt: fullPrompt, imageURL: imageURL, extraImages: extraImages, extraDocs: extraDocs, attachDir: attachDir)
         }
     }
 
@@ -601,13 +606,13 @@ final class ChatModel {
         else { messages.append(n) }
     }
 
-    private func startCLI(turn: UUID, prompt: String, imageURL: URL?, extraImages: [URL] = []) {
+    private func startCLI(turn: UUID, prompt: String, imageURL: URL?, extraImages: [URL] = [], extraDocs: [URL] = [], attachDir: URL? = nil) {
         let assistantID = beginAssistantMessage()
         let runner = CLIRunner()
         self.runner = runner
         var cwd = folder(for: currentChat.projectID)
         if let c = cwd, !FileManager.default.fileExists(atPath: c.path) { cwd = nil }
-        let req = CLIRequest(provider: provider, model: model, prompt: prompt, imageURL: imageURL, extraImages: extraImages, sessionID: sessionID, effort: effort, workingDirectory: cwd)
+        let req = CLIRequest(provider: provider, model: model, prompt: prompt, imageURL: imageURL, extraImages: extraImages, extraDocuments: extraDocs, attachDir: attachDir, sessionID: sessionID, effort: effort, workingDirectory: cwd)
         lastCWD = (cwd ?? CLIRunner.workDirectory).path
         log.info("cli start: cwd=\(self.lastCWD, privacy: .public) \(req.provider.rawValue, privacy: .public) model=\(req.model, privacy: .public) image=\(imageURL != nil) resume=\(req.sessionID != nil)")
         let providerAtStart = provider

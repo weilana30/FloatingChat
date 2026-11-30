@@ -13,6 +13,8 @@ struct CLIRequest {
     var prompt: String
     var imageURL: URL?
     var extraImages: [URL] = []   // attached images (already converted/copied)
+    var extraDocuments: [URL] = []   // PDFs sent as native document blocks (Claude only)
+    var attachDir: URL?              // per-turn folder with copies of attached files
     var sessionID: String?
     var effort: String = "medium"
     var workingDirectory: URL? = nil   // nil = scratch work dir
@@ -92,8 +94,13 @@ final class CLIRunner {
             args = ["-p", "--model", req.model,
                     "--input-format", "stream-json", "--output-format", "stream-json",
                     "--verbose", "--include-partial-messages",
-                    "--effort", req.effort,
-                    "--tools", ""]
+                    "--effort", req.effort]
+            if let d = req.attachDir {
+                // Read-only Read tool, limited to the per-turn attachment folder; dontAsk denies anything not pre-allowed (no prompts in -p).
+                args += ["--tools", "Read", "--allowedTools", "Read", "--add-dir", d.path, "--permission-mode", "dontAsk"]
+            } else {
+                args += ["--tools", ""]
+            }
             if let s = req.sessionID, !s.isEmpty { args += ["--resume", s] }
             var content: [[String: Any]] = []
             if let img = req.imageURL, let data = try? Data(contentsOf: img) {
@@ -107,6 +114,11 @@ final class CLIRunner {
                 guard let data = try? Data(contentsOf: img) else { continue }
                 content.append(["type": "image",
                                 "source": ["type": "base64", "media_type": AttachmentPrep.mediaType(img), "data": data.base64EncodedString()]])
+            }
+            for doc in req.extraDocuments {
+                guard let data = try? Data(contentsOf: doc) else { continue }
+                content.append(["type": "document",
+                                "source": ["type": "base64", "media_type": "application/pdf", "data": data.base64EncodedString()]])
             }
             content.append(["type": "text", "text": req.prompt])
             let msg: [String: Any] = ["type": "user",
