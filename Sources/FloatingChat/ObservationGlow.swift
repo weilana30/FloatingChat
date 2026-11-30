@@ -147,7 +147,14 @@ final class ObservationGlow {
     private var interval: TimeInterval = 0
     private var shownKey: CaptureTarget?
     private var shownFrame: NSRect = .zero
-    private var showing = false
+    private var showing = false {
+        didSet { if showing != oldValue { onShowingChanged?(showing) } }
+    }
+    /// True while the persistent glow is on screen (or fading in). RegionFrame follows this instead of duplicating the rules.
+    var isShowing: Bool { showing }
+    var onShowingChanged: ((Bool) -> Void)?
+    /// Region rect (global Cocoa coords) being dragged right now; overrides the model's region until cleared.
+    private(set) var liveRegion: NSRect?
     private var fadeToken = 0
     private let settings = ObservationGlowSettings.shared
 
@@ -227,6 +234,8 @@ final class ObservationGlow {
         case .window(let id, _, _, _):
             if let i = Self.windowInfo(id) { a = Area(rect: Self.cocoaRect(fromGlobalTopLeft: i.bounds), margin: 16, radius: 10) }
             poll = 1.0 / 15
+        case .region where liveRegion != nil:
+            a = Area(rect: liveRegion!, margin: 16, radius: 6)
         case .display, .region:
             a = area(for: target)
         }
@@ -235,18 +244,27 @@ final class ObservationGlow {
         showGlow(a, key: target)
     }
 
+    /// Re-frames the glow immediately (no fade) while a region is being dragged. Pass nil on mouse-up.
+    func setLiveRegion(_ r: NSRect?) {
+        liveRegion = r
+        guard showing, let r, let model else { return }
+        showGlow(Area(rect: r, margin: 16, radius: 6), key: model.captureTarget)
+    }
+
     private func chatPanelIsKey() -> Bool { chatWindow?.isKeyWindow ?? false }
 
     private func showGlow(_ a: Area, key: CaptureTarget) {
         let frame = a.rect.insetBy(dx: -a.margin, dy: -a.margin)
-        let newTarget = shownKey != key || (key == .display && frame != shownFrame)
+        var sameRegionKind = false
+        if case .region = key, case .region? = shownKey { sameRegionKind = true }   // resizing a region is not a new target
+        let newTarget = (shownKey != key && !sameRegionKind) || (key == .display && frame != shownFrame)
         if frame != shownFrame || !showing {
-            panel.setFrame(frame, display: false)
+            panel.setFrame(frame, display: true)
             panel.glowView.layoutGlow(margin: a.margin, radius: a.radius)
             shownFrame = frame
         }
-        if showing && !newTarget { return }
         shownKey = key
+        if showing && !newTarget { return }
         fadeToken += 1
         if !panel.isVisible || !showing || newTarget { panel.alphaValue = 0 }
         panel.orderFrontRegardless()
