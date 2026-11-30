@@ -922,6 +922,9 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
 
     func windowDidResignKey(_ notification: Notification) {
         Dictation.shared.stop()
+        // Clicking away clears input focus so clicking back doesn't resume typing.
+        initialFirstResponder = nil
+        makeFirstResponder(nil)
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
