@@ -126,7 +126,8 @@ final class RegionPicker {
         if completion != nil { finish(nil) }
         return await withCheckedContinuation { cont in
             completion = { cont.resume(returning: $0) }
-            hidden = NSApp.windows.filter { $0.isVisible && !($0 is RegionPanel) }
+            hidden = NSApp.windows.filter { $0.isVisible && !($0 is RegionPanel) && !RegionFrame.shared.owns($0) }
+            RegionFrame.shared.sync()
             hidden.forEach { $0.orderOut(nil) }
             for screen in NSScreen.screens {
                 let p = RegionPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -168,6 +169,7 @@ final class RegionPicker {
             ps.forEach { $0.close() }
             restore.forEach { $0.orderFrontRegardless() }
             done(picked)
+            RegionFrame.shared.sync()
         }
         if reduceMotion || ps.isEmpty { close(); return }
         NSAnimationContext.runAnimationGroup({ ctx in
