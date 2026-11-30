@@ -8,6 +8,10 @@ private final class PanelContainer: NSView {
     let arrow = NSVisualEffectView()
     var inset: CGFloat = 0 { didSet { needsLayout = true } }
     var arrowX: CGFloat = 40 { didSet { needsLayout = true } }
+    let nub = HideNubView(frame: .zero)
+    /// Side whose edge the panel is snapped to (nil = no nub: anchored, tucked, or not snapped to a side).
+    var nubSide: FloatingPanel.Side? { didSet { if nubSide != oldValue { nubChanged() } } }
+    private var panelHover = false { didSet { if panelHover != oldValue { updateNub() } } }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -36,33 +40,130 @@ private final class PanelContainer: NSView {
         }
         addSubview(body)
         addSubview(arrow)
+        addSubview(nub)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    override func mouseEntered(with event: NSEvent) { panelHover = true }
+    override func mouseExited(with event: NSEvent) { panelHover = false }
+
+    private func nubChanged() {
+        if let s = nubSide { nub.setEdge(s); needsLayout = true }
+        panelHover = nubSide != nil && (window.map { $0.frame.contains(NSEvent.mouseLocation) } ?? false)
+        updateNub()
+    }
+    private func updateNub() { nub.setShown(nubSide != nil && panelHover) }
 
     override func layout() {
         super.layout()
         body.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - inset))
         let h = FloatingPanel.arrowH + 1
         arrow.frame = NSRect(x: arrowX - Self.arrowW / 2, y: bounds.height - FloatingPanel.arrowH - 1, width: Self.arrowW, height: h)
+        let ns = HideNubView.size, nw = ns.width + HideNubView.widen
+        let nx = nubSide == .left ? HideNubView.inset : bounds.width - HideNubView.inset - nw
+        nub.frame = NSRect(x: nx, y: body.frame.midY - ns.height / 2, width: nw, height: ns.height)
     }
 }
 
-/// The look of the tucked tab: a small vibrancy pill sitting half off the screen edge, with the robot
-/// glyph peeking in. Everything about its appearance lives here, so the design can be swapped without
+/// Small glass "hide to edge" nub overlaid inside the panel on its edge-facing side.
+private final class HideNubView: NSView {
+    static let size = NSSize(width: 10, height: 28)
+    static let widen: CGFloat = 3
+    static let inset: CGFloat = 4
+    var onClick: (() -> Void)?
+    private let glass = NSView()
+    private let chevron = NSImageView()
+    private var edge: FloatingPanel.Side = .right
+    private var hovering = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        glass.wantsLayer = true
+        glass.layer?.cornerRadius = 5
+        glass.layer?.cornerCurve = .continuous
+        glass.layer?.borderWidth = 0.5
+        glass.layer?.shadowColor = NSColor.black.cgColor
+        glass.layer?.shadowOpacity = 0.18
+        glass.layer?.shadowRadius = 3
+        glass.layer?.shadowOffset = CGSize(width: 0, height: -0.5)
+        chevron.contentTintColor = NSColor.white.withAlphaComponent(0.9)
+        addSubview(glass)
+        addSubview(chevron)
+        toolTip = "Hide to edge"
+        alphaValue = 0
+        isHidden = true
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+        paint()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { onClick?() }
+    override func mouseEntered(with event: NSEvent) { setHover(true) }
+    override func mouseExited(with event: NSEvent) { setHover(false) }
+
+    func setEdge(_ s: FloatingPanel.Side) {
+        edge = s
+        let cfg = NSImage.SymbolConfiguration(pointSize: 7, weight: .semibold)
+        chevron.image = NSImage(systemSymbolName: s == .right ? "chevron.right" : "chevron.left", accessibilityDescription: "Hide to edge")?.withSymbolConfiguration(cfg)
+        needsLayout = true
+    }
+
+    private func paint() {
+        glass.layer?.backgroundColor = NSColor.white.withAlphaComponent(hovering ? 0.3 : 0.18).cgColor
+        glass.layer?.borderColor = NSColor.white.withAlphaComponent(hovering ? 0.6 : 0.45).cgColor
+    }
+
+    func setHover(_ on: Bool) {
+        guard on != hovering else { return }
+        hovering = on
+        paint()
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        // Our frame has room to widen on hover; the glass hugs the edge-facing side.
+        let w = Self.size.width + (hovering ? Self.widen : 0)
+        let gx: CGFloat = edge == .right ? bounds.width - w : 0
+        glass.frame = NSRect(x: gx, y: 0, width: w, height: bounds.height)
+        glass.layer?.shadowPath = CGPath(roundedRect: glass.bounds, cornerWidth: 5, cornerHeight: 5, transform: nil)
+        let cs = chevron.image?.size ?? NSSize(width: 6, height: 8)
+        chevron.frame = NSRect(x: glass.frame.midX - cs.width / 2, y: bounds.midY - cs.height / 2, width: cs.width, height: cs.height)
+    }
+
+    /// Fade in/out (0.15s); fades only, so Reduce Motion needs no special case.
+    func setShown(_ on: Bool) {
+        if on { isHidden = false }
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.15
+            animator().alphaValue = on ? 1 : 0
+        }, completionHandler: { [weak self] in
+            guard let self, !on, self.alphaValue < 0.01 else { return }
+            self.isHidden = true
+            self.setHover(false)
+        })
+    }
+}
+
+/// The look of the tucked tab: a thin see-through glass capsule ("grabber") on the screen edge with three
+/// drag-handle dots. Everything about its appearance lives here, so the design can be swapped without
 /// touching the tuck behaviour. The view fills the tab window; `visibleWidth` is the part on screen.
 final class TuckTabView: NSView {
-    static let visibleWidth: CGFloat = 35        // part of the pill on screen at rest
-    static let pillSize = NSSize(width: 50, height: 48)
-    static let slide: CGFloat = 5                // extra pt it slides out on hover
+    static let visibleWidth: CGFloat = 10        // part of the capsule on screen at rest
+    static let hoverWidth: CGFloat = 14          // ... while hovered
+    static let pillSize = NSSize(width: 24, height: 40)
     static let pad: CGFloat = 6                  // transparent room for the shadow (inward side)
-    static var windowSize: NSSize { NSSize(width: visibleWidth + slide + pad, height: pillSize.height + 16) }
+    static var windowSize: NSSize { NSSize(width: hoverWidth + pad, height: pillSize.height + 16) }
 
     private let shadowHost = NSView()
     private let vev = NSVisualEffectView()
     private let overlay = NSView()
-    private let highlight = CAGradientLayer()
-    private let glyphView = NSView()
-    private let dot = NSView()
+    private var dots: [NSView] = []
+    private let badgeDot = NSView()
     private var side: FloatingPanel.Side = .left
     private var hovering = false
     private(set) var badge = false
@@ -72,60 +173,48 @@ final class TuckTabView: NSView {
         wantsLayer = true
         shadowHost.wantsLayer = true
         shadowHost.layer?.shadowColor = NSColor.black.cgColor
-        shadowHost.layer?.shadowOpacity = 0.18
-        shadowHost.layer?.shadowRadius = 8
-        shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -1.5)
+        shadowHost.layer?.shadowOpacity = 0.15
+        shadowHost.layer?.shadowRadius = 5
+        shadowHost.layer?.shadowOffset = CGSize(width: 0, height: -1)
         vev.material = .hudWindow; vev.appearance = NSAppearance(named: .vibrantLight); vev.blendingMode = .behindWindow; vev.state = .active
         vev.wantsLayer = true
-        vev.layer?.cornerRadius = 14
+        vev.layer?.cornerRadius = 6
         vev.layer?.cornerCurve = .continuous
         vev.layer?.masksToBounds = true
         overlay.wantsLayer = true
-        overlay.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.2).cgColor
-        highlight.colors = [NSColor.white.withAlphaComponent(0.35).cgColor, NSColor.white.withAlphaComponent(0).cgColor]
-        highlight.startPoint = CGPoint(x: 0.5, y: 1); highlight.endPoint = CGPoint(x: 0.5, y: 0.55)
-        overlay.layer?.addSublayer(highlight)
-        glyphView.wantsLayer = true
-        dot.wantsLayer = true
-        dot.alphaValue = 0
+        overlay.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.12).cgColor
+        for _ in 0..<3 {
+            let d = NSView(); d.wantsLayer = true
+            d.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.75).cgColor
+            d.layer?.cornerRadius = 1.5
+            dots.append(d)
+        }
+        badgeDot.wantsLayer = true
+        badgeDot.alphaValue = 0
         addSubview(shadowHost)
         shadowHost.addSubview(vev)
         vev.addSubview(overlay)
-        vev.addSubview(glyphView)
-        vev.addSubview(dot)
+        dots.forEach { vev.addSubview($0) }
+        vev.addSubview(badgeDot)
         refreshAppearance()
     }
     required init?(coder: NSCoder) { fatalError() }
 
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); refreshAppearance() }
-    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); refreshAppearance() }
 
     private func refreshAppearance() {
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            vev.layer?.borderColor = NSColor.white.withAlphaComponent(0.55).cgColor
+            vev.layer?.borderColor = NSColor.white.withAlphaComponent(0.4).cgColor
             vev.layer?.borderWidth = 0.5
-            dot.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+            badgeDot.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
         }
-        // Robot glyph: the menu-bar drawing, tinted with the primary colour, redrawn per backing scale.
-        let base = AppDelegate.robotIcon()
-        let tint = NSColor(srgbRed: 0x3a/255.0, green: 0x3a/255.0, blue: 0x3c/255.0, alpha: 1)
-        let g = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { r in
-            base.draw(in: r)
-            tint.withAlphaComponent(0.85).setFill()
-            r.fill(using: .sourceIn)
-            return true
-        }
-        glyphView.layer?.contentsScale = scale
-        glyphView.layer?.contents = g.layerContents(forContentsScale: scale)
-        glyphView.layer?.contentsGravity = .resizeAspect
     }
 
     func setSide(_ s: FloatingPanel.Side) { side = s; needsLayout = true }
 
     private func pillFrame() -> NSRect {
-        let p = Self.pillSize, out = hovering ? Self.slide : 0
-        let x: CGFloat = side == .left ? Self.visibleWidth - p.width + out : bounds.width - Self.visibleWidth - out
+        let p = Self.pillSize, vis = hovering ? Self.hoverWidth : Self.visibleWidth
+        let x: CGFloat = side == .left ? vis - p.width : bounds.width - vis
         return NSRect(x: x, y: (bounds.height - p.height) / 2, width: p.width, height: p.height)
     }
 
@@ -134,48 +223,38 @@ final class TuckTabView: NSView {
         shadowHost.frame = pillFrame()
         vev.frame = shadowHost.bounds
         overlay.frame = vev.bounds
-        highlight.frame = overlay.bounds
-        shadowHost.layer?.shadowPath = CGPath(roundedRect: shadowHost.bounds, cornerWidth: 14, cornerHeight: 14, transform: nil)
-        // Robot sits ~4pt inside the screen edge, so the edge cuts through it (leaning around the corner).
-        let g: CGFloat = 22, p = Self.pillSize
-        let hidden = p.width - Self.visibleWidth
-        let cx = side == .left ? hidden + 4 : p.width - hidden - 4
-        glyphView.frame = NSRect(x: cx - g / 2, y: (p.height - g) / 2, width: g, height: g)
-        let dd: CGFloat = 7
-        let dx = side == .left ? hidden + 18 : p.width - hidden - 18
-        dot.frame = NSRect(x: dx - dd / 2, y: p.height - 10 - dd / 2, width: dd, height: dd)
-        dot.layer?.cornerRadius = dd / 2
+        // Round only the inward side (the screen-edge side is off-screen anyway).
+        vev.layer?.maskedCorners = side == .left ? [.layerMaxXMinYCorner, .layerMaxXMaxYCorner] : [.layerMinXMinYCorner, .layerMinXMaxYCorner]
+        shadowHost.layer?.shadowPath = CGPath(roundedRect: shadowHost.bounds, cornerWidth: 6, cornerHeight: 6, transform: nil)
+        let p = Self.pillSize
+        let mid = (Self.visibleWidth + Self.hoverWidth) / 2   // dots centred between the rest and hover widths
+        let cx = side == .left ? p.width - mid / 2 : mid / 2
+        let ds: CGFloat = 3, gap: CGFloat = 3
+        let top = p.height / 2 + (3 * ds + 2 * gap) / 2
+        for (i, d) in dots.enumerated() {
+            d.frame = NSRect(x: cx - ds / 2, y: top - ds - CGFloat(i) * (ds + gap), width: ds, height: ds)
+        }
+        let bd: CGFloat = 5
+        badgeDot.frame = NSRect(x: cx - bd / 2, y: p.height - 5 - bd, width: bd, height: bd)
+        badgeDot.layer?.cornerRadius = bd / 2
     }
 
     func setBadge(_ on: Bool) {
         guard on != badge else { return }
         badge = on
-        NSAnimationContext.runAnimationGroup { $0.duration = 0.2; dot.animator().alphaValue = on ? 1 : 0 }
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.2; badgeDot.animator().alphaValue = on ? 1 : 0 }
     }
 
     func setHover(_ on: Bool) {
         guard on != hovering else { return }
         hovering = on
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.16
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            ctx.duration = reduce ? 0.12 : 0.22
+            ctx.timingFunction = reduce ? CAMediaTimingFunction(name: .easeOut) : CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1.25)
             shadowHost.animator().frame = pillFrame()
         }
-        overlay.layer?.backgroundColor = NSColor.white.withAlphaComponent(on ? 0.28 : 0.2).cgColor
-        guard let layer = glyphView.layer else { return }
-        layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-        layer.position = CGPoint(x: glyphView.frame.midX, y: glyphView.frame.midY)
-        // Lean out toward the screen: small nudge plus ~6 degrees.
-        let dir: CGFloat = side == .left ? -1 : 1
-        var t = CATransform3DMakeTranslation(on ? -dir * 3 : 0, 0, 0)
-        t = CATransform3DRotate(t, on ? -dir * 6 * .pi / 180 : 0, 0, 0, 1)
-        let a = CASpringAnimation(keyPath: "transform")
-        a.fromValue = NSValue(caTransform3D: layer.presentation()?.transform ?? layer.transform)
-        a.toValue = NSValue(caTransform3D: t)
-        a.mass = 1; a.stiffness = 260; a.damping = 14
-        a.duration = a.settlingDuration
-        layer.transform = t
-        layer.add(a, forKey: "lean")
+        overlay.layer?.backgroundColor = NSColor.white.withAlphaComponent(on ? 0.22 : 0.12).cgColor
     }
 }
 
@@ -240,12 +319,12 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
 
     /// Screen frame of the status item's button (set by AppDelegate).
     var anchorProvider: (() -> NSRect?)?
-    private(set) var detached: Bool
-    private var side: Side?
-    private(set) var tucked = false
+    private(set) var detached: Bool { didSet { syncNub() } }
+    private var side: Side? { didSet { syncNub() } }
+    private(set) var tucked = false { didSet { syncNub() } }
     private var inset: CGFloat
     private var programmatic = 0
-    private var dragActive = false
+    private var dragActive = false { didSet { syncNub() } }
     private var pendingDrag: (p: NSPoint, t: CFTimeInterval)?   // mouse-down on a draggable area, not yet moved
     private var dragGrab = NSPoint.zero                          // mouse offset inside the window
     private var dragSamples: [(t: CFTimeInterval, p: NSPoint)] = []   // raw mouse positions
@@ -275,6 +354,9 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
     var tabFrame: NSRect { tabWin.frame }
     func setTabBadge(_ on: Bool) { tabWin.setBadge(on) }
     var arrowX: CGFloat { container.arrowX }
+
+    /// The hide nub shows only while detached, snapped to a left/right edge, not tucked and not being dragged.
+    private func syncNub() { container.nubSide = (detached && !tucked && !dragActive) ? side : nil }
 
     init(model: ChatModel) {
         self.model = model
@@ -342,6 +424,7 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
 
         tabWin.onHover = { [weak self] in self?.untuck(peek: true) }
         tabWin.onClick = { [weak self] in self?.untuck() }
+        container.nub.onClick = { [weak self] in self?.tuck(reason: "nub") }
         NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { Dictation.shared.stop() }
         }
