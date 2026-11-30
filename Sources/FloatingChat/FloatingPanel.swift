@@ -418,6 +418,8 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
         model.onInputHeightChange = { [weak self] h in self?.setBarHeight(h) }
         model.onHide = { [weak self] in self?.hide() }
         model.onClose = { [weak self] in self?.hideAndResetPlacement() }
+        model.onToggleLarge = { [weak self] in self?.toggleLarge() }
+        model.isLargeSize = { [weak self] in self?.isLarge ?? false }
         model.onReattach = { [weak self] in self?.reattach(); self?.present() }
         model.isPanelVisible = { [weak self] in self?.isVisible ?? false }
         model.panelWindowNumber = { [weak self] in self.map { $0.windowNumber > 0 ? $0.windowNumber : nil } ?? nil }
@@ -742,6 +744,32 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
             self?.programmatic -= 1
             completion?()
         })
+    }
+
+    override func becomeKey() { super.becomeKey(); model.panelIsKey = true }
+    override func resignKey() { super.resignKey(); model.panelIsKey = false }
+
+    private static let largeSize = NSSize(width: 520, height: 640)
+    private var isLarge: Bool { expanded && (frame.width > 400 || contentHeight > 400) }
+
+    /// Green button: toggle full mode between its minimum size and a larger size (top edge pinned).
+    private func toggleLarge() {
+        guard expanded, !animating else { return }
+        let vis = (screenFor(frame) ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        var f = frame
+        let big = !isLarge
+        let w = big ? min(Self.largeSize.width, vis.width - 16) : 340
+        let h = big ? min(Self.largeSize.height, vis.height - 16 - inset) : 280
+        f.size = NSSize(width: w, height: h + inset)
+        f.origin.y = frame.maxY - f.size.height
+        f.origin.x = min(max(frame.minX - (w - frame.width) / 2, vis.minX + 8), vis.maxX - w - 8)
+        if f.origin.y < vis.minY { f.origin.y = vis.minY }
+        animating = true
+        animate(to: f) { [weak self] in
+            self?.animating = false
+            self?.applyLimits()
+            self?.save()
+        }
     }
 
     private func setExpanded(_ on: Bool) {
