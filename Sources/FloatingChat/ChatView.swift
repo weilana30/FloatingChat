@@ -113,6 +113,7 @@ struct ChatView: View {
 
     private var header: some View {
         HStack(spacing: 4) {
+            TrafficLights(model: model).padding(.trailing, 4)
             iconButton("sidebar.left", help: "Chats and projects") { model.sidebarOpen.toggle() }
             HStack(spacing: 5) {
                 Image(systemName: model.currentProject == nil ? "tray" : "folder").font(.system(size: 10))
@@ -123,7 +124,6 @@ struct ChatView: View {
             .font(.system(size: 11)).foregroundStyle(.secondary)
             Spacer(minLength: 4)
             iconButton("square.and.pencil", help: "New chat (\u{2318}N)") { model.newChatInCurrentProject() }
-            closeButton(size: 26)
         }
         .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 0)
         .frame(height: 36)
@@ -236,17 +236,11 @@ struct ChatView: View {
     /// Slim text-control row under the bar: expand chevron at the left; model, effort and usage ring at the right.
     private var slimRow: some View {
         HStack(spacing: 2) {
-            Button { model.setExpanded(!model.isExpanded) } label: {
-                Image(systemName: "chevron.up").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
-                    .rotationEffect(.degrees(model.isExpanded ? 0 : 180)).animation(spring, value: model.isExpanded)
-                    .frame(width: 22, height: 18)
-            }
-            .buttonStyle(Pressable()).help(model.isExpanded ? "Collapse (\u{2318}\u{21E7}E)" : "Expand (\u{2318}\u{21E7}E)")
+            TrafficLights(model: model)
             Spacer(minLength: 4)
             modelMenu
             effortMenu
             usageRing
-            if !model.isExpanded { closeButton(size: 18).padding(.leading, 2) }
         }
         .padding(.horizontal, 14).padding(.bottom, 4).frame(height: 22)
     }
@@ -352,18 +346,6 @@ struct ChatView: View {
         dictation.stop()
         draft = ""
         model.send(t)
-    }
-
-    /// Subtle close button: hides the panel; Option-click quits.
-    private func closeButton(size: CGFloat) -> some View {
-        Button {
-            if NSEvent.modifierFlags.contains(.option) { NSApp.terminate(nil) } else { model.onClose?() }
-        } label: {
-            Image(systemName: "xmark").font(.system(size: size > 20 ? 10 : 8, weight: .semibold))
-                .foregroundStyle(.secondary).frame(width: size, height: size)
-        }
-        .buttonStyle(Pressable())
-        .help("Close and reset position. Option-click to quit.")
     }
 
     private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
@@ -858,5 +840,48 @@ private struct Pressable: ButtonStyle {
         }
         Divider()
         Button("Delete\u{2026}", role: .destructive) { model.confirmDeleteChat(chat.id) }
+    }
+}
+
+
+/// Apple-style window controls: close / collapse / zoom. Glyphs appear on group hover; grey when the panel isn't key.
+@MainActor struct TrafficLights: View {
+    let model: ChatModel
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            dot(Color(red: 1, green: 0.373, blue: 0.341), "xmark", "Close") {
+                if NSEvent.modifierFlags.contains(.option) { NSApp.terminate(nil) } else { model.onClose?() }
+            }
+            dot(Color(red: 0.996, green: 0.737, blue: 0.18), "minus", "Collapse") { model.setExpanded(false) }
+            dot(Color(red: 0.157, green: 0.784, blue: 0.251),
+                model.isExpanded ? "plus" : "arrow.up.left.and.arrow.down.right",
+                model.isExpanded ? ((model.isLargeSize?() ?? false) ? "Shrink" : "Expand") : "Expand") {
+                if model.isExpanded { model.onToggleLarge?() } else { model.setExpanded(true) }
+            }
+        }
+        .onHover { hover = $0 }
+    }
+
+    private func dot(_ color: Color, _ glyph: String, _ tip: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            ZStack {
+                Circle().fill(model.panelIsKey ? color : Color.primary.opacity(0.2))
+                Circle().strokeBorder(Color.black.opacity(0.18), lineWidth: 0.5)
+                if hover {
+                    Image(systemName: glyph).font(.system(size: 7, weight: .bold)).foregroundStyle(Color.black.opacity(0.55))
+                }
+            }
+            .frame(width: 12, height: 12).contentShape(Circle())
+        }
+        .buttonStyle(DotPress())
+        .help(tip)
+    }
+
+    private struct DotPress: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.brightness(configuration.isPressed ? -0.15 : 0)
+        }
     }
 }
