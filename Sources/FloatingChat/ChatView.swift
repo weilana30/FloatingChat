@@ -938,7 +938,7 @@ private struct ThinkingSection: View {
             .buttonStyle(.plain)
             if expanded, let t = message.thinking {
                 ScrollView {
-                    Text(t).font(.system(size: 11)).foregroundStyle(.secondary)
+                    ThinkingMarkdownText(text: t)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
                 }
@@ -969,5 +969,25 @@ private struct ThinkingSection: View {
                 }
             }
         } else { label }
+    }
+}
+
+/// Renders reasoning text as inline markdown, re-parsing only when the text changes.
+private struct ThinkingMarkdownText: View {
+    let text: String
+    @State private var parsed: AttributedString?
+    @State private var parsedFrom = ""
+
+    private static func parse(_ s: String) -> AttributedString? {
+        try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+    }
+
+    var body: some View {
+        Group {
+            if let a = (parsedFrom == text ? parsed : Self.parse(text)) { Text(a) } else { Text(text) }
+        }
+        .font(.system(size: 11)).foregroundStyle(.secondary)
+        .onChange(of: text) { parsedFrom = text; parsed = Self.parse(text) }
+        .onAppear { parsedFrom = text; parsed = Self.parse(text) }
     }
 }
