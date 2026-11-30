@@ -6,6 +6,11 @@ private final class PanelContainer: NSView {
     static let arrowW: CGFloat = 20
     let body = NSVisualEffectView()
     let arrow = NSVisualEffectView()
+    // Glossy-glass layers: solid tint (thicker glass), top sheen, inner hairline; arrow gets a matching tint.
+    private let tint = CALayer()
+    private let sheen = CAGradientLayer()
+    private let innerEdge = CALayer()
+    private let arrowTint = CAShapeLayer()
     var inset: CGFloat = 0 { didSet { needsLayout = true } }
     var arrowX: CGFloat = 40 { didSet { needsLayout = true } }
     let nub = HideNubView(frame: .zero)
@@ -29,23 +34,54 @@ private final class PanelContainer: NSView {
         body.layer?.masksToBounds = true
         let h = FloatingPanel.arrowH + 1
         arrow.maskImage = NSImage(size: NSSize(width: Self.arrowW, height: h), flipped: false) { r in
-            let p = NSBezierPath()
-            p.move(to: NSPoint(x: 0, y: 0))
-            p.line(to: NSPoint(x: r.width, y: 0))
-            p.line(to: NSPoint(x: r.width, y: 1))
-            p.line(to: NSPoint(x: r.width / 2 + 1.2, y: h - 1.2))
-            p.curve(to: NSPoint(x: r.width / 2 - 1.2, y: h - 1.2), controlPoint1: NSPoint(x: r.width / 2 + 0.5, y: h - 0.2), controlPoint2: NSPoint(x: r.width / 2 - 0.5, y: h - 0.2))
-            p.line(to: NSPoint(x: 0, y: 1))
-            p.close()
-            NSColor.black.setFill(); p.fill()
+            NSColor.black.setFill(); Self.arrowPath(r.width, h).fill()
             return true
         }
+        arrow.wantsLayer = true
+        body.layer?.borderWidth = 0.5
+        sheen.startPoint = CGPoint(x: 0.5, y: 1); sheen.endPoint = CGPoint(x: 0.5, y: 0)   // layer coords: y up
+        sheen.locations = [0, 0.4]
+        sheen.cornerRadius = 15.5; sheen.cornerCurve = .continuous; sheen.masksToBounds = true
+        innerEdge.cornerRadius = 15.5; innerEdge.cornerCurve = .continuous; innerEdge.borderWidth = 0.5
+        body.layer?.addSublayer(tint); body.layer?.addSublayer(sheen); body.layer?.addSublayer(innerEdge)
+        arrow.layer?.addSublayer(arrowTint)
+        applyGlassColors()
         addSubview(body)
         addSubview(arrow)
         addSubview(nub)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    private static func arrowPath(_ w: CGFloat, _ h: CGFloat) -> NSBezierPath {
+        let p = NSBezierPath()
+        p.move(to: NSPoint(x: 0, y: 0))
+        p.line(to: NSPoint(x: w, y: 0))
+        p.line(to: NSPoint(x: w, y: 1))
+        p.line(to: NSPoint(x: w / 2 + 1.2, y: h - 1.2))
+        p.curve(to: NSPoint(x: w / 2 - 1.2, y: h - 1.2), controlPoint1: NSPoint(x: w / 2 + 0.5, y: h - 0.2), controlPoint2: NSPoint(x: w / 2 - 0.5, y: h - 0.2))
+        p.line(to: NSPoint(x: 0, y: 1))
+        p.close()
+        return p
+    }
+
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyGlassColors() }
+
+    private func applyGlassColors() {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let tintColor = dark ? NSColor(srgbRed: 36/255, green: 38/255, blue: 44/255, alpha: 0.84)
+                             : NSColor(srgbRed: 246/255, green: 246/255, blue: 248/255, alpha: 0.86)
+        let sheenTop = NSColor.white.withAlphaComponent(dark ? 0.14 : 0.5)
+        let inner = NSColor.white.withAlphaComponent(dark ? 0.35 : 0.7)
+        let outer = NSColor.black.withAlphaComponent(dark ? 0.4 : 0.18)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        tint.backgroundColor = tintColor.cgColor
+        arrowTint.fillColor = tintColor.cgColor
+        sheen.colors = [sheenTop.cgColor, NSColor.white.withAlphaComponent(0).cgColor]
+        innerEdge.borderColor = inner.cgColor
+        body.layer?.borderColor = outer.cgColor
+        CATransaction.commit()
+    }
 
     private func nearEdge(_ p: NSPoint) -> Bool {
         guard let s = nubSide else { return false }
@@ -74,6 +110,14 @@ private final class PanelContainer: NSView {
         // Upper part of the edge side, so it never sits where the tuck tab appears (centred on the panel).
         let ny = max(body.frame.minY, body.frame.maxY - 56 - ns.height)
         nub.frame = NSRect(x: nx, y: ny, width: nw, height: ns.height)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        let b = body.bounds
+        tint.frame = b
+        sheen.frame = b.insetBy(dx: 0.5, dy: 0.5)
+        innerEdge.frame = b.insetBy(dx: 0.5, dy: 0.5)
+        arrowTint.frame = arrow.bounds
+        arrowTint.path = Self.arrowPath(Self.arrowW, h).cgPath
+        CATransaction.commit()
     }
 }
 
@@ -1277,5 +1321,23 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
         if !detached { updateArrow() }
         if !animating, programmatic == 0 { save() }
         invalidateShadow()
+    }
+}
+
+
+private extension NSBezierPath {
+    var cgPath: CGPath {
+        let path = CGMutablePath(); var pts = [NSPoint](repeating: .zero, count: 3)
+        for i in 0..<elementCount {
+            switch element(at: i, associatedPoints: &pts) {
+            case .moveTo: path.move(to: pts[0])
+            case .lineTo: path.addLine(to: pts[0])
+            case .curveTo, .cubicCurveTo: path.addCurve(to: pts[2], control1: pts[0], control2: pts[1])
+            case .quadraticCurveTo: path.addQuadCurve(to: pts[1], control: pts[0])
+            case .closePath: path.closeSubpath()
+            @unknown default: break
+            }
+        }
+        return path
     }
 }
