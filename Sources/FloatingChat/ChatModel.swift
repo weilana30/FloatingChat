@@ -77,8 +77,9 @@ final class ChatModel {
     var panelDetached = false            // mirrored from FloatingPanel (for the + menu)
     @ObservationIgnored var hasDraft = false
     @ObservationIgnored var onClose: (() -> Void)?
-    @ObservationIgnored var onToggleLarge: (() -> Void)?
-    @ObservationIgnored var isLargeSize: (() -> Bool)?
+    @ObservationIgnored var onToggleZoom: (() -> Void)?
+    @ObservationIgnored var onYellow: (() -> Void)?
+    var panelZoomed = false              // mirrored from FloatingPanel (green button fills the screen)
     var panelIsKey = false               // mirrored from FloatingPanel (traffic lights tint)
     @ObservationIgnored var onReattach: (() -> Void)?
     @ObservationIgnored var inputHeight: CGFloat = 44
@@ -177,6 +178,7 @@ final class ChatModel {
 
     func setExpanded(_ on: Bool) {
         guard on != isExpanded else { return }
+        if !on && panelZoomed { return }   // collapsing while zoomed goes through the yellow button
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
         if !on { sidebarOpen = false }
         isExpanded = on

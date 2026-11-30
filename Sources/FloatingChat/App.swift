@@ -285,6 +285,8 @@ extension AppDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 MainActor.assumeIsolated { tl.info("TEST_DICTATION active=\(Dictation.shared.isActive) \(Dictation.shared.debugEngine, privacy: .public) notice=\(Dictation.shared.notice ?? "none", privacy: .public)") }
             }
+        case "yellow": m.onYellow?()
+        case "green": m.onToggleZoom?()
         case "expand": m.setExpanded(true)
         case "collapse": m.setExpanded(false)
         case "setProvider":
@@ -312,7 +314,7 @@ extension AppDelegate {
             m.usage.set(s, m.provider)
         case "usageReload": m.usage.refreshCodex()
         case "state":
-            tl.info("TEST_STATE frame=\(NSStringFromRect(self.panel.frame), privacy: .public) isExpanded=\(m.isExpanded) visible=\(self.panel.isVisible) provider=\(m.provider.rawValue, privacy: .public) model=\(m.model, privacy: .public) effort=\(m.effort, privacy: .public) usage=\(String(describing: m.usage.snapshots[m.provider]), privacy: .public) target=\(String(describing: m.captureEnabled ? m.captureTarget : nil), privacy: .public) messages=\(m.messages.count) session=\(m.sessionID ?? "none", privacy: .public) windowID=\(self.panel.windowNumber) detached=\(self.panel.detached) tucked=\(self.panel.tucked) arrowX=\(self.panel.arrowX) status=\(NSStringFromRect(self.statusItem.button?.window?.frame ?? .zero), privacy: .public) tabID=\(self.panel.tabWindowNumber) tabFrame=\(NSStringFromRect(self.panel.tabFrame), privacy: .public) dictation=\(Dictation.shared.isActive)/\(Dictation.shared.debugEngine, privacy: .public) notices=\(m.messages.filter { $0.role == .notice }.map(\.text).joined(separator: " | "), privacy: .public)")
+            tl.info("TEST_STATE frame=\(NSStringFromRect(self.panel.frame), privacy: .public) isExpanded=\(m.isExpanded) zoomed=\(m.panelZoomed) visible=\(self.panel.isVisible) provider=\(m.provider.rawValue, privacy: .public) model=\(m.model, privacy: .public) effort=\(m.effort, privacy: .public) usage=\(String(describing: m.usage.snapshots[m.provider]), privacy: .public) target=\(String(describing: m.captureEnabled ? m.captureTarget : nil), privacy: .public) messages=\(m.messages.count) session=\(m.sessionID ?? "none", privacy: .public) windowID=\(self.panel.windowNumber) detached=\(self.panel.detached) tucked=\(self.panel.tucked) arrowX=\(self.panel.arrowX) status=\(NSStringFromRect(self.statusItem.button?.window?.frame ?? .zero), privacy: .public) tabID=\(self.panel.tabWindowNumber) tabFrame=\(NSStringFromRect(self.panel.tabFrame), privacy: .public) dictation=\(Dictation.shared.isActive)/\(Dictation.shared.debugEngine, privacy: .public) notices=\(m.messages.filter { $0.role == .notice }.map(\.text).joined(separator: " | "), privacy: .public)")
         default: tl.error("TEST_ERROR unknown cmd")
         }
     }

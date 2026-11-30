@@ -362,7 +362,7 @@ private final class TabPanel: NSPanel {
 /// screen edges, and tucks into a slim tab only when the user pushes it into a left/right edge.
 final class FloatingPanel: NSPanel, NSWindowDelegate {
     enum Side: String { case left, right }
-    static let barHeight: CGFloat = 68
+    static let barHeight: CGFloat = 90
     static let arrowH: CGFloat = 8
     private static let snapDistance: CGFloat = 80
     private static let snapMargin: CGFloat = 8
@@ -389,6 +389,8 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
     private var side: Side? { didSet { syncNub() } }
     private(set) var tucked = false { didSet { syncNub() } }
     private var inset: CGFloat
+    private var zoomedFill = false { didSet { syncNub() } }
+    private var preZoom: (frame: NSRect, expanded: Bool, detached: Bool, side: Side?, inset: CGFloat, grown: CGFloat, growLeft: Bool, fullHeight: CGFloat)?
     private var programmatic = 0
     private var dragActive = false { didSet { syncNub() } }
     private var pendingDrag: (p: NSPoint, t: CFTimeInterval)?   // mouse-down on a draggable area, not yet moved
@@ -422,7 +424,7 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
     var arrowX: CGFloat { container.arrowX }
 
     /// The hide nub shows only while detached, snapped to a left/right edge, not tucked and not being dragged.
-    private func syncNub() { container.nubSide = (detached && !tucked && !dragActive) ? side : nil }
+    private func syncNub() { container.nubSide = (detached && !tucked && !dragActive && !zoomedFill) ? side : nil }
 
     init(model: ChatModel) {
         self.model = model
@@ -485,8 +487,8 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
         model.onSidebarChange = { [weak self] in self?.setSidebar($0) }
         model.onHide = { [weak self] in self?.hide() }
         model.onClose = { [weak self] in self?.hideAndResetPlacement() }
-        model.onToggleLarge = { [weak self] in self?.toggleLarge() }
-        model.isLargeSize = { [weak self] in self?.isLarge ?? false }
+        model.onToggleZoom = { [weak self] in self?.toggleZoom() }
+        model.onYellow = { [weak self] in self?.yellow() }
         model.onReattach = { [weak self] in self?.reattach(); self?.present() }
         model.isPanelVisible = { [weak self] in self?.isVisible ?? false }
         model.panelWindowNumber = { [weak self] in self.map { $0.windowNumber > 0 ? $0.windowNumber : nil } ?? nil }
@@ -536,6 +538,7 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
     }
 
     private func resetPlacement() {
+        if zoomedFill { zoomedFill = false; preZoom = nil; model.panelZoomed = false; sidebarGrown = 0; model.sidebarOpen = false }
         dragActive = false
         detached = false; side = nil
         defaults.set(false, forKey: "panel.v3.detached")
@@ -613,6 +616,7 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
     // Esc: collapse, or hide when already collapsed.
     override func cancelOperation(_ sender: Any?) {
         if model.sidebarOpen { model.sidebarOpen = false; return }
+        if model.panelZoomed { return }
         model.isExpanded ? model.setExpanded(false) : hide()
     }
 
@@ -632,7 +636,7 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
         switch event.type {
         case .leftMouseDown:
             // Double-click on the bare header / top strip reattaches a detached panel.
-            if detached, event.clickCount == 2 {
+            if detached, !zoomedFill, event.clickCount == 2 {
                 let p = event.locationInWindow
                 let fromTop = frame.height - p.y
                 let inHeader = expanded ? (fromTop < 36 && p.x > 44 && p.x < frame.width - 80) : fromTop < 10
@@ -640,7 +644,7 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
             }
             if !springAlphaDriven { cancelSpring() }
             if peeking { notePeekInteraction("mouseDown") }
-            pendingDrag = isDragArea(event) ? (NSEvent.mouseLocation, event.timestamp) : nil
+            pendingDrag = (!zoomedFill && isDragArea(event)) ? (NSEvent.mouseLocation, event.timestamp) : nil
         case .leftMouseDragged:
             if dragActive { dragMove(to: NSEvent.mouseLocation, at: event.timestamp); return }
             if let pd = pendingDrag {
@@ -817,26 +821,66 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
     override func becomeKey() { super.becomeKey(); model.panelIsKey = true }
     override func resignKey() { super.resignKey(); model.panelIsKey = false }
 
-    private static let largeSize = NSSize(width: 520, height: 640)
-    private var isLarge: Bool { expanded && (frame.width > 400 || contentHeight > 400) }
+    /// Yellow button: bar <-> full (full at its normal size). While zoomedFill, leaves zoom and collapses to the bar.
+    private func yellow() {
+        if zoomedFill { exitZoom { [weak self] in if self?.model.isExpanded == true { self?.model.setExpanded(false) } }; return }
+        if !expanded { fullHeight = 280 }
+        model.setExpanded(!model.isExpanded)
+    }
 
-    /// Green button: toggle full mode between its minimum size and a larger size (top edge pinned).
-    private func toggleLarge() {
-        guard expanded, !animating else { return }
+    private func toggleZoom() {
+        guard !animating else { return }
+        if zoomedFill { exitZoom(); return }
         let vis = (screenFor(frame) ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        var f = frame
-        let big = !isLarge
-        let w = big ? min(Self.largeSize.width, vis.width - 16) : 340
-        let h = big ? min(Self.largeSize.height, vis.height - 16 - inset) : 280
-        f.size = NSSize(width: w, height: h + inset)
-        f.origin.y = frame.maxY - f.size.height
-        f.origin.x = min(max(frame.minX - (w - frame.width) / 2, vis.minX + 8), vis.maxX - w - 8)
-        if f.origin.y < vis.minY { f.origin.y = vis.minY }
+        preZoom = (frame, expanded, detached, side, inset, sidebarGrown, sidebarGrowLeft, fullHeight)
+        zoomedFill = true; model.panelZoomed = true
+        detached = true; side = nil
+        inset = 0; container.inset = 0
+        sidebarGrown = 0
+        if !expanded {
+            expanded = true
+            defaults.set(true, forKey: "panel.expanded")
+            model.isExpanded = true
+        }
+        NSAnimationContext.runAnimationGroup { ctx in ctx.duration = 0.15; container.arrow.animator().alphaValue = 0 }
+        minSize = NSSize(width: 340, height: Self.barHeight)
+        maxSize = NSSize(width: 10000, height: 10000)
         animating = true
-        animate(to: f) { [weak self] in
+        animate(to: vis.insetBy(dx: 6, dy: 6)) { [weak self] in
             self?.animating = false
             self?.applyLimits()
-            self?.save()
+        }
+    }
+
+    private func exitZoom(then: (() -> Void)? = nil) {
+        guard zoomedFill, let p = preZoom, !animating else { return }
+        zoomedFill = false; model.panelZoomed = false
+        preZoom = nil
+        detached = p.detached; side = p.side
+        inset = p.inset; container.inset = p.inset
+        sidebarGrown = p.grown; sidebarGrowLeft = p.growLeft
+        fullHeight = p.fullHeight
+        if !p.expanded {
+            expanded = false
+            defaults.set(false, forKey: "panel.expanded")
+            model.sidebarOpen = false
+            sidebarGrown = 0
+            model.isExpanded = false
+        }
+        if !p.detached { NSAnimationContext.runAnimationGroup { ctx in ctx.duration = 0.2; container.arrow.animator().alphaValue = 1 } }
+        minSize = NSSize(width: 340, height: Self.barHeight)
+        maxSize = NSSize(width: 10000, height: 10000)
+        var target = p.frame
+        if !p.expanded && p.grown > 0 { target.size.width -= p.grown; if p.growLeft { target.origin.x += p.grown } }
+        animating = true
+        animate(to: target) { [weak self] in
+            guard let self else { return }
+            self.animating = false
+            self.applyLimits()
+            // The sidebar may have been opened/closed while zoomedFill: reconcile the window growth.
+            if self.expanded && self.model.sidebarOpen != (self.sidebarGrown > 0) { self.setSidebar(self.model.sidebarOpen) }
+            self.save()
+            then?()
         }
     }
 
@@ -864,6 +908,7 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
     /// Push-style sidebar: grow the window by the sidebar width (toward the side with room), shrink back on close.
     private func setSidebar(_ open: Bool) {
         let sw = Self.sidebarWidth
+        if zoomedFill { return }   // zoomedFill: the sidebar opens inside the existing width
         var f = baseFrame
         let vis = (screenFor(f) ?? NSScreen.main)?.visibleFrame ?? .zero
         if open {
@@ -917,7 +962,7 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
     }
 
     private func save() {
-        guard !animating else { return }
+        guard !animating, !zoomedFill else { return }
         if expanded { fullHeight = contentHeight }
         defaults.set(frame.width, forKey: "panel.v2.width")
         defaults.set(fullHeight, forKey: "panel.v2.fullHeight")
@@ -926,7 +971,7 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
 
     private func saveDetached() {
         defaults.set(detached, forKey: "panel.v3.detached")
-        guard detached, inset == 0, !tucked else { return }
+        guard detached, inset == 0, !tucked, !zoomedFill else { return }
         defaults.set(NSStringFromPoint(NSPoint(x: frame.minX, y: frame.maxY)), forKey: "panel.v3.detTopLeft")
         defaults.set(side?.rawValue ?? "", forKey: "panel.v3.edge")
     }
@@ -1145,7 +1190,7 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
     }
 
     func tuck(home homeOverride: NSRect? = nil, velocity: CGVector = .zero, reason: String = "push") {
-        guard let side, detached, !tucked, isVisible else { return }
+        guard let side, detached, !tucked, !zoomedFill, isVisible else { return }
         tucked = true
         peeking = false; stopPeekTimer()
         Dictation.shared.stop()
