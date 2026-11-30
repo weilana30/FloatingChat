@@ -12,6 +12,8 @@ private final class PanelContainer: NSView {
     /// Side whose edge the panel is snapped to (nil = no nub: anchored, tucked, or not snapped to a side).
     var nubSide: FloatingPanel.Side? { didSet { if nubSide != oldValue { nubChanged() } } }
     private var panelHover = false { didSet { if panelHover != oldValue { updateNub() } } }
+    /// Mouse is within this distance (pt) of the edge-facing side of the panel.
+    private static let nubBand: CGFloat = 44
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -41,16 +43,23 @@ private final class PanelContainer: NSView {
         addSubview(body)
         addSubview(arrow)
         addSubview(nub)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    override func mouseEntered(with event: NSEvent) { panelHover = true }
+    private func nearEdge(_ p: NSPoint) -> Bool {
+        guard let s = nubSide else { return false }
+        return s == .left ? p.x <= Self.nubBand : p.x >= bounds.width - Self.nubBand
+    }
+    override func mouseEntered(with event: NSEvent) { panelHover = nearEdge(convert(event.locationInWindow, from: nil)) }
+    override func mouseMoved(with event: NSEvent) { panelHover = nearEdge(convert(event.locationInWindow, from: nil)) }
     override func mouseExited(with event: NSEvent) { panelHover = false }
 
     private func nubChanged() {
         if let s = nubSide { nub.setEdge(s); needsLayout = true }
-        panelHover = nubSide != nil && (window.map { $0.frame.contains(NSEvent.mouseLocation) } ?? false)
+        panelHover = nubSide != nil && (window.map { w in
+            w.frame.contains(NSEvent.mouseLocation) && nearEdge(convert(w.mouseLocationOutsideOfEventStream, from: nil))
+        } ?? false)
         updateNub()
     }
     private func updateNub() { nub.setShown(nubSide != nil && panelHover) }
@@ -68,7 +77,7 @@ private final class PanelContainer: NSView {
 
 /// Small glass "hide to edge" nub overlaid inside the panel on its edge-facing side.
 private final class HideNubView: NSView {
-    static let size = NSSize(width: 10, height: 28)
+    static let size = NSSize(width: 10, height: 40)
     static let widen: CGFloat = 3
     static let inset: CGFloat = 4
     var onClick: (() -> Void)?
@@ -107,7 +116,7 @@ private final class HideNubView: NSView {
 
     func setEdge(_ s: FloatingPanel.Side) {
         edge = s
-        let cfg = NSImage.SymbolConfiguration(pointSize: 7, weight: .semibold)
+        let cfg = NSImage.SymbolConfiguration(pointSize: 8, weight: .semibold)
         chevron.image = NSImage(systemSymbolName: s == .right ? "chevron.right" : "chevron.left", accessibilityDescription: "Hide to edge")?.withSymbolConfiguration(cfg)
         needsLayout = true
     }
