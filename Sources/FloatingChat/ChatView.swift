@@ -236,7 +236,7 @@ struct ChatView: View {
     /// Slim text-control row under the bar: expand chevron at the left; model, effort and usage ring at the right.
     private var slimRow: some View {
         HStack(spacing: 2) {
-            TrafficLights(model: model)
+            if !model.isExpanded { TrafficLights(model: model) }
             Spacer(minLength: 4)
             modelMenu
             effortMenu
