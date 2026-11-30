@@ -144,6 +144,8 @@ final class RegionFrame {
     private var dragStartRect = NSRect.zero
     private var dragStartMouse = NSPoint.zero
     private var dragging = false
+    private var glowOn = false
+    private var fadeToken = 0
 
     private init() {
         panel = FramePanel(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -169,6 +171,10 @@ final class RegionFrame {
 
     func start(model: ChatModel) {
         self.model = model
+        glowOn = ObservationGlow.shared.isShowing
+        ObservationGlow.shared.onShowingChanged = { [weak self] on in
+            MainActor.assumeIsolated { self?.glowOn = on; self?.sync() }
+        }
         track()
         sync()
         if let m = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved], handler: { [weak self] _ in
@@ -203,28 +209,42 @@ final class RegionFrame {
         return NSRect(x: s.frame.minX + r.minX, y: s.frame.maxY - r.maxY, width: r.width, height: r.height)
     }
 
-    /// Re-evaluates visibility / position from the model. Called on model changes and when the picker opens/closes.
+    /// Re-evaluates visibility / position from the model and the glow. Called on model/glow changes and when the picker opens/closes.
+    /// The frame is shown exactly when the region's observation glow is shown (or while a drag is in progress).
     func sync() {
         guard !dragging else { return }
         guard let model, model.captureEnabled, case .region(let d, let r) = model.captureTarget,
-              !RegionPicker.shared.isOpen, let cr = Self.cocoaRect(d, r) else { hide(); return }
+              !RegionPicker.shared.isOpen, glowOn, let cr = Self.cocoaRect(d, r) else { hide(); return }
         displayID = d; cocoaRect = cr
         let f = cr.insetBy(dx: -pad, dy: -pad)
         if panel.frame != f { panel.setFrame(f, display: true); view.needsDisplay = true }
-        if !panel.isVisible { panel.orderFrontRegardless() }
+        fadeIn()
+    }
+
+    private func fadeIn() {
+        fadeToken += 1
+        if panel.isVisible && panel.alphaValue >= 0.99 { return }
+        if !panel.isVisible { panel.alphaValue = 0; panel.orderFrontRegardless() }
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { panel.alphaValue = 1; return }
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.25; panel.animator().alphaValue = 1 }
     }
 
     private func hide() {
         panel.ignoresMouseEvents = true
         view.hover = nil
-        if panel.isVisible { panel.orderOut(nil) }
         labelPanel.orderOut(nil)
+        guard panel.isVisible else { return }
+        fadeToken += 1
+        let tok = fadeToken
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { panel.orderOut(nil); return }
+        NSAnimationContext.runAnimationGroup({ $0.duration = 0.25; self.panel.animator().alphaValue = 0 },
+                                             completionHandler: { MainActor.assumeIsolated { if tok == self.fadeToken { self.panel.orderOut(nil) } } })
     }
 
     // MARK: Pointer / hover
 
     private func pointerMoved() {
-        guard panel.isVisible, !dragging else { return }
+        guard panel.isVisible, glowOn, !dragging else { return }
         let p = NSEvent.mouseLocation
         let wp = view.convert(panel.convertPoint(fromScreen: p), from: nil)
         let z = panel.frame.contains(p) ? view.zone(at: wp) : nil
@@ -262,6 +282,7 @@ final class RegionFrame {
         cocoaRect = NSRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
         panel.setFrame(cocoaRect.insetBy(dx: -pad, dy: -pad), display: true)
         view.needsDisplay = true
+        ObservationGlow.shared.setLiveRegion(cocoaRect)
         showLabel()
     }
 
@@ -283,10 +304,11 @@ final class RegionFrame {
     private func end() {
         dragging = false
         labelPanel.orderOut(nil)
-        guard let scr = Self.screen(for: displayID), let model else { sync(); return }
+        guard let scr = Self.screen(for: displayID), let model else { ObservationGlow.shared.setLiveRegion(nil); sync(); return }
         let local = CGRect(x: cocoaRect.minX - scr.frame.minX, y: scr.frame.maxY - cocoaRect.maxY,
                            width: cocoaRect.width, height: cocoaRect.height).integral
         model.captureTarget = .region(displayID: displayID, rect: local)
+        ObservationGlow.shared.setLiveRegion(nil)
         sync()
         pointerMoved()
     }
