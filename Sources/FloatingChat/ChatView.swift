@@ -15,8 +15,11 @@ struct ChatView: View {
     @State private var following = true
     @State private var scrollPending = false
     @State private var wheelMonitor: Any?
-    @State private var distanceFromBottom: CGFloat = 0
-    private var showJump: Bool { !following && distanceFromBottom > 40 }
+    /// Latest distance from the bottom lives in a plain reference so scroll ticks never invalidate the view tree;
+    /// only the coarse `farFromBottom` flag is @State (flips rarely).
+    @State private var scrollState = ScrollState()
+    @State private var farFromBottom = false
+    private var showJump: Bool { !following && farFromBottom }
 
     /// Height of the input text (1...8 lines), measured with the same font and the field's width.
     private var totalInputHeight: CGFloat { fieldHeight + 42 + 22 + (model.attachments.isEmpty ? 0 : 30) + (dictation.notice != nil ? 28 : 0) }
@@ -415,9 +418,10 @@ struct ChatView: View {
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     ForEach(model.messages) { m in
                         MessageRow(message: m, canRetry: !model.isSending, onRetry: { model.retry(m.id) })
+                            .equatable()
                             .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     }
                     Color.clear.frame(height: 1).id("end")
@@ -426,7 +430,11 @@ struct ChatView: View {
                 .animation(spring, value: model.messages.count)
                 .background(ScrollObserver(
                     onGrow: { grew in DispatchQueue.main.async { if following { followScroll(proxy, jump: grew) } } },
-                    onDistance: { d in DispatchQueue.main.async { distanceFromBottom = d } }))
+                    onDistance: { d in
+                        scrollState.distance = d
+                        let far = d > 40
+                        if far != scrollState.far { scrollState.far = far; DispatchQueue.main.async { farFromBottom = far } }
+                    }))
             }
             .overlay { if model.messages.isEmpty { Text("Ask anything").font(.system(size: 13)).foregroundStyle(.tertiary) } }
             .overlay(alignment: .bottom) {
@@ -467,7 +475,8 @@ struct ChatView: View {
                 // Only real user scrolling (wheel/trackpad) can change follow state; content growth never does.
                 wheelMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { e in
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                        if distanceFromBottom > 40 { following = false } else if distanceFromBottom < 6 { following = true }
+                        let d = scrollState.distance
+                        if d > 40 { if following { following = false } } else if d < 6 { if !following { following = true } }
                     }
                     return e
                 }
@@ -481,6 +490,12 @@ struct ChatView: View {
     }
 }
 
+
+/// Last measured web-content height per message, so lazily re-created rows keep their size (no scroll jumps).
+final class HeightCache { static let shared = HeightCache(); private var h: [UUID: CGFloat] = [:]
+    subscript(id: UUID) -> CGFloat? { get { h[id] } set { h[id] = newValue } } }
+
+private final class ScrollState { var distance: CGFloat = 0; var far = false }
 
 /// Observes the enclosing NSScrollView: reports distance from the bottom on every scroll/resize and growth of the document.
 private struct ScrollObserver: NSViewRepresentable {
@@ -536,7 +551,8 @@ private struct FieldWidthKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
-private struct MessageRow: View {
+private struct MessageRow: View, Equatable {
+    static func == (a: MessageRow, b: MessageRow) -> Bool { a.message == b.message && a.canRetry == b.canRetry }
     let message: ChatMessage
     var canRetry = true
     var onRetry: () -> Void = {}
@@ -604,9 +620,14 @@ private struct AssistantRow: View {
     let onRetry: () -> Void
     @State private var hover = false
     @State private var copied = false
-    @State private var webHeight: CGFloat = 18
+    @State private var webHeight: CGFloat
     @State private var vote = 0   // 1 up, -1 down; local UI state only
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(message: ChatMessage, canRetry: Bool, onRetry: @escaping () -> Void) {
+        self.message = message; self.canRetry = canRetry; self.onRetry = onRetry
+        _webHeight = State(initialValue: HeightCache.shared[message.id] ?? 18)
+    }
 
     private var showActions: Bool { !message.isStreaming && !message.text.isEmpty }
 
@@ -621,7 +642,7 @@ private struct AssistantRow: View {
                         ThinkingSection(message: message)
                     }
                     if !message.text.isEmpty || !message.isStreaming {
-                    MessageWebView(text: message.text, height: $webHeight)
+                    MessageWebView(text: message.text, height: $webHeight, cacheKey: message.id)
                         .frame(height: max(webHeight, 18))
                     }
                 }
