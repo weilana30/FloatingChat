@@ -168,7 +168,19 @@ final class ObservationGlow {
                 MainActor.assumeIsolated { self?.tick() }
             }
         }
+        observeModel()
         tick()
+    }
+
+    /// Re-evaluates whenever sharing, the target, or the glow toggle changes (the key/timer triggers alone miss these).
+    private func observeModel() {
+        withObservationTracking {
+            if let m = model { _ = m.captureEnabled; _ = m.captureTarget }
+            _ = settings.enabled
+        } onChange: { [weak self] in
+            guard let glow = self else { return }
+            Task { @MainActor in glow.observeModel(); glow.tick() }
+        }
     }
 
     /// Polls only while the glow is visible (to follow the target window / notice hide or tuck).
