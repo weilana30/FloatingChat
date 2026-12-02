@@ -339,11 +339,27 @@ struct ChatView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.075) { withAnimation(.easeIn(duration: 0.075)) { flash = false } }
         }
         .padding(.trailing, 14)
-        .overlay(alignment: .trailing) {
+        .overlay(alignment: .trailing) { screenGlyph }
+    }
+
+    private var screenGlyph: some View {
+        let on = model.captureEnabled
+        return Button { withAnimation(.easeOut(duration: 0.15)) { model.toggleCapture() } } label: {
             Image(systemName: model.targetSymbol).font(.system(size: 9))
-                .foregroundStyle(model.captureEnabled ? Color.accentColor : Color.secondary.opacity(0.7))
-                .allowsHitTesting(false).padding(.trailing, 1)
+                .foregroundStyle(on ? Color.accentColor : Color.secondary.opacity(0.6))
+                .overlay {
+                    if !on {
+                        Capsule().fill(Color.secondary.opacity(0.9)).frame(width: 13, height: 1.2)
+                            .rotationEffect(.degrees(-45)).transition(.opacity)
+                    }
+                }
+                .scaleEffect(on ? 1 : 0.9)
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(Pressable())
+        .help(on ? "Sharing \(model.storedTargetName) \u{2014} click to turn off" : "Screen sharing off \u{2014} click to turn on")
+        .padding(.trailing, -5)
     }
 
     private func submit() {
