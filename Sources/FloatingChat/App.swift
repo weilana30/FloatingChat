@@ -274,6 +274,35 @@ extension AppDelegate {
                 } catch { tl.error("TEST_ERROR capture \(error.localizedDescription, privacy: .public)") }
             }
         case "flash": ObservationGlow.shared.flash(m.captureTarget)
+        case "seedLong":
+            m.newChat()
+            let n = Int(i["n"] ?? "") ?? 60
+            let md = "Here is **bold**, *italic*, and `inline code`.\n\n- item one\n- item two with $x^2+y^2=z^2$\n\n$$\\int_0^\\infty e^{-x^2}\\,dx=\\frac{\\sqrt{\\pi}}{2}$$\n\n```swift\nfunc hello() { print(\"hello world, a fairly long line of code to overflow the card width horizontally\") }\n```\n\nSome closing paragraph text that wraps over a couple of lines so the row has realistic height in the transcript."
+            for k in 0..<n {
+                m.messages.append(ChatMessage(role: .user, text: "Question number \(k)?"))
+                m.messages.append(ChatMessage(role: .assistant, text: "### Answer \(k)\n" + md))
+            }
+            tl.info("TEST_SEED msgs=\(m.messages.count)")
+        case "autoscroll":
+            let secs = Double(i["secs"] ?? "") ?? 5
+            func findScroll(_ v: NSView) -> NSScrollView? {
+                var best: NSScrollView?
+                if let sv = v as? NSScrollView, sv.documentView.map({ $0.frame.height > sv.frame.height * 1.5 }) == true { best = sv }
+                for c in v.subviews { if let f = findScroll(c), (best == nil || (f.documentView?.frame.height ?? 0) > (best?.documentView?.frame.height ?? 0)) { best = f } }
+                return best
+            }
+            guard let sv = panel.contentView.flatMap(findScroll) else { tl.error("TEST_ERROR no scrollview"); break }
+            let start = Date(); var dir: CGFloat = -1; var n = 0
+            Timer.scheduledTimer(withTimeInterval: 1.0 / 120, repeats: true) { t in
+                MainActor.assumeIsolated {
+                    if Date().timeIntervalSince(start) > secs { t.invalidate(); tl.info("TEST_SCROLL done ticks=\(n)"); return }
+                    let clip = sv.contentView, doc = sv.documentView!
+                    var y = clip.bounds.origin.y + dir * 14
+                    let maxY = doc.frame.height - clip.bounds.height
+                    if y < 0 { y = 0; dir = 1 } else if y > maxY { y = maxY; dir = -1 }
+                    clip.scroll(to: NSPoint(x: 0, y: y)); sv.reflectScrolledClipView(clip); n += 1
+                }
+            }
         case "show": panel.present()
         case "hide": panel.hide()
         case "close": m.onClose?()

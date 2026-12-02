@@ -7,8 +7,9 @@ import AppKit
 struct MessageWebView: NSViewRepresentable {
     let text: String
     @Binding var height: CGFloat
+    var cacheKey: UUID? = nil
 
-    func makeCoordinator() -> Coordinator { Coordinator(height: $height) }
+    func makeCoordinator() -> Coordinator { Coordinator(height: $height, key: cacheKey) }
 
     func makeNSView(context: Context) -> PassthroughWebView {
         let cfg = WKWebViewConfiguration()
@@ -52,7 +53,8 @@ struct MessageWebView: NSViewRepresentable {
         private var lastSend = Date.distantPast
         private var scheduled = false
 
-        init(height: Binding<CGFloat>) { self.height = height }
+        let key: UUID?
+        init(height: Binding<CGFloat>, key: UUID?) { self.height = height; self.key = key }
 
         func set(_ t: String) {
             latest = t
@@ -83,7 +85,7 @@ struct MessageWebView: NSViewRepresentable {
             guard let d = body as? [String: Any], let t = d["t"] as? String else { return }
             switch t {
             case "h":
-                if let v = d["v"] as? Double, abs(CGFloat(v) - height.wrappedValue) >= 1 { height.wrappedValue = CGFloat(v) }
+                if let v = d["v"] as? Double, abs(CGFloat(v) - height.wrappedValue) >= 1 { height.wrappedValue = CGFloat(v); if let key { HeightCache.shared[key] = CGFloat(v) } }
             case "hs":
                 (web as? PassthroughWebView)?.overHScroll = (d["v"] as? Bool) ?? false
             case "copy":
