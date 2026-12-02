@@ -338,7 +338,7 @@ struct ChatView: View {
             withAnimation(.easeOut(duration: 0.075)) { flash = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.075) { withAnimation(.easeIn(duration: 0.075)) { flash = false } }
         }
-        .padding(.trailing, 14)
+        .padding(.trailing, 24)
         .overlay(alignment: .trailing) { screenGlyph }
     }
 
@@ -354,7 +354,7 @@ struct ChatView: View {
                     }
                 }
                 .scaleEffect(on ? 1 : 0.9)
-                .frame(width: 22, height: 22)
+                .frame(width: 20, height: 22)
                 .contentShape(Rectangle())
         }
         .buttonStyle(Pressable())
