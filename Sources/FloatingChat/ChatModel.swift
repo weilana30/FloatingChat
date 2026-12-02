@@ -445,13 +445,17 @@ final class ChatModel {
 
     var targetShortName: String {
         if !captureEnabled { return "No Screen" }
+        return storedTargetName
+    }
+
+    /// Name of the stored target, regardless of whether capture is on.
+    var storedTargetName: String {
         if case .window(_, let app, _, _) = captureTarget { return app }
         if case .region(_, let r) = captureTarget { return "Region \(Int(r.width)) \u{00D7} \(Int(r.height))" }
         return "Full Screen"
     }
 
     var targetSymbol: String {
-        if !captureEnabled { return "eye.slash" }
         if case .window = captureTarget { return "macwindow" }
         if case .region = captureTarget { return "rectangle.dashed" }
         return "display"
@@ -464,14 +468,16 @@ final class ChatModel {
     }
 
     func chooseFullScreen() { captureEnabled = true; captureTarget = .display }
-    /// Turns screen context off and drops any stored region, so no region suffix remains.
-    func chooseNoScreen() { if captureTarget.isRegion { captureTarget = .display }; captureEnabled = false }
+    /// Turns screen context off but keeps the stored target so it can be turned back on.
+    func chooseNoScreen() { captureEnabled = false }
+    /// Toggles screen sharing, keeping the selected window/region/display. Fresh install defaults to Full Screen.
+    func toggleCapture() { captureEnabled.toggle() }
 
     var isWindowTarget: Bool { if captureEnabled, case .window = captureTarget { return true }; return false }
     var isRegionTarget: Bool { if captureEnabled, case .region = captureTarget { return true }; return false }
     /// "Select Region…" menu title, with a "(W × H)" suffix while a region is active.
     var regionMenuTitle: String {
-        if isRegionTarget, case .region(_, let r) = captureTarget { return "Select Region\u{2026} (\(Int(r.width)) \u{00D7} \(Int(r.height)))" }
+        if case .region(_, let r) = captureTarget { return "Select Region\u{2026} (\(Int(r.width)) \u{00D7} \(Int(r.height)))" }
         return "Select Region\u{2026}"
     }
 

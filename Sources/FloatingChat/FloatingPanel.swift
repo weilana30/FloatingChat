@@ -636,6 +636,7 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
         case (.control, "c"):
             // Control-C as Copy (copies the current selection in the focused field / reply web view).
             return NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
+        case ([.command, .shift], "s"): model.toggleCapture(); return true
         case ([.command, .shift], "e"): model.setExpanded(!model.isExpanded); return true
         default: return super.performKeyEquivalent(with: event)
         }
