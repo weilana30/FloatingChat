@@ -178,7 +178,8 @@ final class ObservationGlow {
             if let m = model { _ = m.captureEnabled; _ = m.captureTarget }
             _ = settings.enabled
         } onChange: { [weak self] in
-            Task { @MainActor in self?.observeModel(); self?.tick() }
+            guard let glow = self else { return }
+            Task { @MainActor in glow.observeModel(); glow.tick() }
         }
     }
 
