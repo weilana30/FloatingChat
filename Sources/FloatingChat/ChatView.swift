@@ -531,15 +531,22 @@ private struct MessageRow: View {
             HStack {
                 Spacer(minLength: 48)
                 VStack(alignment: .trailing, spacing: 6) {
-                    if !message.text.isEmpty {
-                        Text(message.text).font(.system(size: 14.5)).foregroundStyle(.white).textSelection(.enabled)
-                            .padding(.horizontal, 13).padding(.vertical, 8)
-                            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.accentColor))
-                    } else if message.attachments?.isEmpty ?? true {
-                        Label("Screen", systemImage: "display").font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.9))
-                            .padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.accentColor.opacity(0.85)))
+                    let chip = message.screenLabel
+                    let hasText = !message.text.isEmpty
+                    if hasText || chip != nil || (message.attachments?.isEmpty ?? true) {
+                        VStack(alignment: .trailing, spacing: 5) {
+                            if let chip = chip ?? (hasText ? nil : "Screen") {
+                                Label(chip, systemImage: "display").font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.9))
+                                    .padding(.horizontal, 9).padding(.vertical, 4)
+                                    .background(Capsule().fill(Color.white.opacity(hasText ? 0.2 : 0)))
+                            }
+                            if hasText {
+                                Text(message.text).font(.system(size: 14.5)).foregroundStyle(.white).textSelection(.enabled)
+                            }
+                        }
+                        .padding(.horizontal, hasText ? 13 : 12).padding(.vertical, hasText ? 8 : 7)
+                        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.accentColor.opacity(hasText ? 1 : 0.85)))
                     }
                     if let names = message.attachments, !names.isEmpty {
                         HStack(spacing: 4) { ForEach(Array(names.enumerated()), id: \.offset) { _, n in SentAttachmentChip(name: n) } }

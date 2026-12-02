@@ -34,7 +34,7 @@ func displayModelName(_ id: String) -> String {
 struct ChatMessage: Identifiable, Equatable, Codable {
     enum Role: String, Codable { case user, assistant, notice, error }
     // Transient fields (imageURL: temp screenshot, isStreaming) are not persisted.
-    enum CodingKeys: String, CodingKey { case id, role, text, showSettingsButton, attachments, thinking, thinkingSeconds }
+    enum CodingKeys: String, CodingKey { case id, role, text, showSettingsButton, attachments, thinking, thinkingSeconds, screenLabel }
     let id: UUID
     let role: Role
     var text: String
@@ -43,6 +43,8 @@ struct ChatMessage: Identifiable, Equatable, Codable {
     var showSettingsButton = false
     /// Display names of files attached to a user message (contents are never stored).
     var attachments: [String]?
+    /// Set when a screenshot was attached on send: chip label ("Screen", app name, or "Region"). Old chats decode without it.
+    var screenLabel: String?
     /// Streamed reasoning / thinking text (optional; old chats decode without it).
     var thinking: String?
     var thinkingSeconds: Double?
@@ -570,6 +572,11 @@ final class ChatModel {
                     let size = (try? FileManager.default.attributesOfItem(atPath: r.url.path)[.size] as? Int) ?? 0
                     log.info("capture ok: \(r.url.path, privacy: .public) bytes=\(size) fellBack=\(r.fellBackToDisplay)")
                     self.attach(r.url, to: userMsg.id)
+                    var label = "Screen"
+                    if !r.fellBackToDisplay {
+                        if case .window(_, let app, _, _) = target, !app.isEmpty { label = app } else if target.isRegion { label = "Region" }
+                    }
+                    if let i = self.messages.firstIndex(where: { $0.id == userMsg.id }) { self.messages[i].screenLabel = label; self.commit() }
                     self.captureFlashTick += 1
                     ObservationGlow.shared.flash(target, fellBack: r.fellBackToDisplay)
                     if r.fellBackToDisplay {
